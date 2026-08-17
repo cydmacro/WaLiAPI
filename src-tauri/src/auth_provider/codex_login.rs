@@ -475,7 +475,7 @@ async fn oauth_callback(
     if let Some(sender) = callback.sender.lock().await.take() {
         let _ = sender.send(result);
     }
-    (StatusCode::OK, "Codex login complete; return to WaLiAPI.")
+    (StatusCode::OK, "Codex login complete; return to Gateway.")
 }
 
 fn parse_auth_json(value: &Value) -> Result<ProviderPayload, ProviderError> {
