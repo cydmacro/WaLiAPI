@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "WaLiAPI - Local LLM Gateway",
+        "title": "Gateway - Local LLM Gateway",
         "width": 1280,
         "height": 860,
         "minWidth": 1000,
