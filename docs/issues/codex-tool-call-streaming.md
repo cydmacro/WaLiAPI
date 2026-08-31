@@ -1,0 +1,95 @@
+# [Bug] Codex 渠道流式工具调用会被部分客户端截断（每片 delta 重复携带 id/name）
+
+## 现象
+
+通过网关调用 Codex 账号（`provider: codex`）时，客户端如果不按 `index`
+累积 `tool_calls` 分片、而是用 `id` 定位后整体覆盖 `arguments`（例如
+WaLiCode），流式工具调用会**几乎全部失败**：
+
+```
+"_rawArgs": "]}"
+"_error": "tool call arguments are not valid JSON.
+           This usually indicates stream truncation."
+```
+
+实测：16 次工具调用，16 次全部只收到参数的最后两个字符。
+
+## 复现
+
+```bash
+curl -N http://127.0.0.1:8777/v1/chat/completions \
+  -H "Authorization: Bearer sk-xxx" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gpt-5.5",
+    "stream": true,
+    "messages": [{"role":"user","content":"调用 get_weather 查询北京天气"}],
+    "tools": [{"type":"function","function":{"name":"get_weather",
+      "parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}]
+  }'
+```
+
+观察原始 SSE，`response.function_call_arguments.delta` 转换出的每个
+`tool_calls` chunk 都携带完整的 `id` / `type` / `function.name`：
+
+```json
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_xxx","type":"function","function":{"name":"get_weather","arguments":"{\""}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_xxx","type":"function","function":{"name":"get_weather","arguments":"city"}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_xxx","type":"function","function":{"name":"get_weather","arguments":"\":\""}}]}}]}
+...
+```
+
+## 根因
+
+`src-tauri/src/protocol/codec/responses_codec/state.rs` 里
+`response.function_call_arguments.delta` 的处理：
+
+```rust
+output.push(self.chunk(serde_json::json!({
+    "tool_calls":[{"index":index,"id":call_id,"type":"function",
+                   "function":{"name":name,"arguments":delta}}]
+}), None));
+```
+
+每个分片都重新构造了完整的 `id`/`type`/`function.name`，而 OpenAI 的
+流式约定是**只有首个 delta 携带这些身份字段**，后续 delta 仅带
+`index` + `function.arguments`。
+
+一部分客户端用"带 id 即新工具调用"判断分片边界，每条都带身份字段会
+让它们每收到一片就重置一次参数，最终只保留最后一片。
+
+## 已尝试的修复方案
+
+**方案一**：只让首个 delta 携带身份字段，符合 OpenAI 协议。
+
+结果：**问题依然存在**，只是从"只剩最后一片"变成"只剩第一片"
+（`_rawArgs` 从 `"]}"` 变成 `"{\""`）。说明该客户端**根本不按 index
+累积分片**，而是每收到一条 delta 就直接整体覆盖 `arguments`，不看
+有没有 `id`。分片越多、覆盖次数越多，这类客户端都会出错。
+
+**方案二（采用）**：`function_call_arguments.delta` 不再下发任何
+`tool_calls` chunk（仍更新内部的 `call_id`/`name` 状态），完整参数
+改到 `function_call_arguments.done` 时一次性发出。该事件本身自带完整
+`arguments` 字段，转换路径不受影响。
+
+同样符合 OpenAI 协议——协议未强制要求分片；按 `index` 正确累积的
+客户端收到一整块参数同样能正常工作。代价是工具调用参数失去逐字流式
+显示效果，正文（`response.output_text`）不受影响。
+
+修复验证：同一场景下工具调用从 16/16 失败变为 4/4 成功（重新用其他
+提示词复测）。
+
+## 补丁
+
+参见本仓库 fork（cydmacro/gateway）的以下提交：
+
+- `7a31d45` — 第一版方案（不充分，仅记录排查过程）
+- `58dcf26` — 第二版方案（生效）
+
+如需要，我可以提交 PR。
+
+## 环境
+
+- WaLiAPI 版本：v0.2.5（同步至该版本时发现）
+- 渠道类型：Codex 账号（Responses API）
+- 客户端：WaLiCode
