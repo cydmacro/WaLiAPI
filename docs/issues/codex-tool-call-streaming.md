@@ -41,17 +41,27 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_xxx","type":"fun
 
 ## 根因
 
-`src-tauri/src/protocol/codec/responses_codec/state.rs` 里
-`response.function_call_arguments.delta` 的处理：
+**位置**：`src-tauri/src/protocol/codec/responses_codec/state.rs`
+第 209-221 行（v0.2.5 / commit `0708393`），
+`response.function_call_arguments.delta` 分支：
 
 ```rust
-output.push(self.chunk(serde_json::json!({
-    "tool_calls":[{"index":index,"id":call_id,"type":"function",
-                   "function":{"name":name,"arguments":delta}}]
-}), None));
+Some("response.function_call_arguments.delta") => {
+    self.role(&mut output);
+    let index = self.tool_index(&event).unwrap_or(0);
+    self.merge_tool_event_fields(index, &event);
+    if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+        let (call_id, name) = {
+            let entry = self.tool_calls.entry(index).or_default();
+            entry.arguments.push_str(delta);
+            (entry.call_id.clone(), entry.name.clone())
+        };
+        output.push(self.chunk(serde_json::json!({"tool_calls":[{"index":index,"id":call_id,"type":"function","function":{"name":name,"arguments":delta}}]}), None));
+    }
+}
 ```
 
-每个分片都重新构造了完整的 `id`/`type`/`function.name`，而 OpenAI 的
+每个分片都重新构造了完整的 `id` / `type` / `function.name`，而 OpenAI 的
 流式约定是**只有首个 delta 携带这些身份字段**，后续 delta 仅带
 `index` + `function.arguments`。
 
@@ -68,16 +78,89 @@ output.push(self.chunk(serde_json::json!({
 有没有 `id`。分片越多、覆盖次数越多，这类客户端都会出错。
 
 **方案二（采用）**：`function_call_arguments.delta` 不再下发任何
-`tool_calls` chunk（仍更新内部的 `call_id`/`name` 状态），完整参数
-改到 `function_call_arguments.done` 时一次性发出。该事件本身自带完整
-`arguments` 字段，转换路径不受影响。
+`tool_calls` chunk（仍调用 `merge_tool_event_fields` 更新内部的
+`call_id`/`name` 状态），完整参数改到 `function_call_arguments.done`
+时一次性发出。
+
+### 补丁
+
+同一位置（`state.rs` 第 209 行起），删除下发逻辑：
+
+```diff
+ Some("response.function_call_arguments.delta") => {
+     self.role(&mut output);
+     let index = self.tool_index(&event).unwrap_or(0);
+     self.merge_tool_event_fields(index, &event);
+-    if let Some(delta) = event.get("delta").and_then(Value::as_str) {
+-        let (call_id, name) = {
+-            let entry = self.tool_calls.entry(index).or_default();
+-            entry.arguments.push_str(delta);
+-            (entry.call_id.clone(), entry.name.clone())
+-        };
+-        output.push(self.chunk(serde_json::json!({"tool_calls":[{"index":index,"id":call_id,"type":"function","function":{"name":name,"arguments":delta}}]}), None));
+-    }
+ }
+```
+
+**`function_call_arguments.done` 分支无需任何改动。** 关键在于同文件
+`complete_tool_call()` 里 `remaining` 的算法（第 137 行起）：
+
+```rust
+let remaining = if call.arguments.is_empty() {
+    arguments.to_string()          // ← 未下发过任何分片，remaining 即完整参数
+} else if arguments == call.arguments {
+    String::new()
+} else if let Some(remaining) = arguments.strip_prefix(&call.arguments) {
+    remaining.to_string()
+} else { /* ... */ };
+```
+
+`call.arguments` 语义是"已下发给下游的部分"。删掉 delta 分支里的
+`entry.arguments.push_str(delta)` 后它始终为空，`done` 时
+`remaining` 自然等于完整参数字符串，由既有代码一次性发出：
+
+```rust
+output.push(self.chunk(serde_json::json!({"tool_calls":[{
+    "index":index,"id":call_id,"type":"function",
+    "function":{"name":name,"arguments":remaining}}]}), None));
+```
+
+### 为什么这样安全
 
 同样符合 OpenAI 协议——协议未强制要求分片；按 `index` 正确累积的
 客户端收到一整块参数同样能正常工作。代价是工具调用参数失去逐字流式
 显示效果，正文（`response.output_text`）不受影响。
 
-修复验证：同一场景下工具调用从 16/16 失败变为 4/4 成功（重新用其他
-提示词复测）。
+### 修复前后的 SSE 对比
+
+修复前（8 个 chunk，参数分 5 片）：
+
+```json
+{"delta":{"tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"{\""}}]}}
+{"delta":{"tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"city"}}]}}
+{"delta":{"tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"\":\""}}]}}
+{"delta":{"tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"北京"}}]}}
+{"delta":{"tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"\"}"}}]}}
+```
+
+修复后（4 个 chunk，参数 1 片完整）：
+
+```json
+{"delta":{"tool_calls":[{"index":0,"id":"call_x","type":"function","function":{"name":"get_weather","arguments":"{\"city\":\"北京\"}"}}]}}
+```
+
+### 验证
+
+同一个任务（"把某分支代码复制到另一分支并编译"）在**新开的对话**中重跑
+（避免历史里已损坏的消息干扰判断）：
+
+| | 工具调用次数 | 参数截断次数 |
+|---|---|---|
+| 修复前 | 16 | 16 |
+| 修复后 | 4 | 0 |
+
+单元测试：`cargo test --lib` 653 passed（1 个既有失败
+`security_gate_block_zero_upstream` 与本改动无关，改动前即为红色）。
 
 ## 补丁
 
@@ -92,4 +175,4 @@ output.push(self.chunk(serde_json::json!({
 
 - WaLiAPI 版本：v0.2.5（同步至该版本时发现）
 - 渠道类型：Codex 账号（Responses API）
-- 客户端：WaLiCode
+- 客户端：WaLiCode Version 0.5.8 (0.6.9)
