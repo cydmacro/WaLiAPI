@@ -78,6 +78,26 @@ impl super::LoginRuntime for TauriLoginRuntime {
             .open_url(url, None::<&str>)
             .map_err(|_| ProviderError::LoginFailed)
     }
+
+    async fn set_step(&self, _step: super::LoginStep) {}
+
+    async fn present_device_authorization(
+        &self,
+        _verification_url: &str,
+        _user_code: &str,
+        _expires_at: Option<String>,
+    ) -> Result<(), ProviderError> {
+        // Codex uses loopback callback authorization and has no device code.
+        Err(ProviderError::LoginFailed)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+
+    async fn cancelled(&self) {
+        std::future::pending::<()>().await;
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, serde::Serialize)]
@@ -106,6 +126,44 @@ type CodexOauthClient = Client<
 impl Default for CodexLogin {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Abstraction over the two cancel sources the Codex flow can select on: the
+/// command-layer `watch` receiver (legacy/tests) and the generic `LoginRuntime`
+/// cancel surface that device-flow providers share.
+#[async_trait::async_trait]
+trait LoginCancellation: Send + Sync {
+    fn is_cancelled(&self) -> bool;
+    async fn wait_cancelled(&self);
+}
+
+struct ReceiverCancel<'a> {
+    cancellation: &'a mut watch::Receiver<bool>,
+}
+
+#[async_trait::async_trait]
+impl LoginCancellation for ReceiverCancel<'_> {
+    fn is_cancelled(&self) -> bool {
+        *self.cancellation.borrow()
+    }
+    async fn wait_cancelled(&self) {
+        let mut receiver = self.cancellation.clone();
+        let _ = receiver.changed().await;
+    }
+}
+
+struct RuntimeCancel<'a> {
+    runtime: &'a dyn super::LoginRuntime,
+}
+
+#[async_trait::async_trait]
+impl LoginCancellation for RuntimeCancel<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.runtime.is_cancelled()
+    }
+    async fn wait_cancelled(&self) {
+        self.runtime.cancelled().await;
     }
 }
 
@@ -164,12 +222,15 @@ impl CodexLogin {
 
     /// Start a one-shot loopback listener before opening the browser, then exchange exactly
     /// one matching callback code. The spawned server is aborted on every result path.
+    ///
+    /// Cancellation comes from the runtime, so the command layer never needs to
+    /// hold the receiver itself.
     pub async fn login(
         &self,
         runtime: &dyn super::LoginRuntime,
     ) -> Result<LoginResult, ProviderError> {
-        let (_cancel_sender, mut cancellation) = watch::channel(false);
-        self.login_cancellable(runtime, &mut cancellation).await
+        let cancel = RuntimeCancel { runtime };
+        self.login_flow(runtime, &cancel).await
     }
 
     /// The command layer owns the cancellation sender, while this method owns
@@ -180,9 +241,19 @@ impl CodexLogin {
         runtime: &dyn super::LoginRuntime,
         cancellation: &mut watch::Receiver<bool>,
     ) -> Result<LoginResult, ProviderError> {
-        if *cancellation.borrow() {
+        let cancel = ReceiverCancel { cancellation };
+        self.login_flow(runtime, &cancel).await
+    }
+
+    async fn login_flow(
+        &self,
+        runtime: &dyn super::LoginRuntime,
+        cancel: &(dyn LoginCancellation + Sync),
+    ) -> Result<LoginResult, ProviderError> {
+        if cancel.is_cancelled() {
             return Err(ProviderError::LoginCancelled);
         }
+        runtime.set_step(super::LoginStep::Preparing).await;
         let listener = bind_callback_listener(self.callback_ports)
             .await
             .map_err(|_| ProviderError::LoginFailed)?;
@@ -217,24 +288,27 @@ impl CodexLogin {
             .url();
 
         let result = async {
+            runtime.set_step(super::LoginStep::Authorizing).await;
             runtime
                 .open_browser(browser_url.as_str())
                 .await
                 .map_err(|_| ProviderError::BrowserOpenFailed)?;
-            if *cancellation.borrow() {
+            if cancel.is_cancelled() {
                 return Err(ProviderError::LoginCancelled);
             }
+            runtime.set_step(super::LoginStep::Waiting).await;
             let callback = tokio::select! {
-                _ = cancellation.changed() => Err(ProviderError::LoginCancelled),
+                _ = cancel.wait_cancelled() => Err(ProviderError::LoginCancelled),
                 callback = tokio::time::timeout(self.timeout, callback_state.receive()) => {
                     callback.map_err(|_| ProviderError::LoginTimeout)?
                 }
             }?;
-            if *cancellation.borrow() {
+            if cancel.is_cancelled() {
                 return Err(ProviderError::LoginCancelled);
             }
+            runtime.set_step(super::LoginStep::Exchanging).await;
             tokio::select! {
-                _ = cancellation.changed() => Err(ProviderError::LoginCancelled),
+                _ = cancel.wait_cancelled() => Err(ProviderError::LoginCancelled),
                 result = self.exchange_code(&redirect_uri, callback, pkce_verifier) => result,
             }
         }
@@ -247,22 +321,79 @@ impl CodexLogin {
     /// Parse the real, nested Codex CLI file. An expired JWT access token is refreshed before
     /// it becomes an import result; refresh tokens stay opaque strings throughout.
     pub async fn import_auth_json(&self, bytes: &[u8]) -> Result<LoginResult, ProviderError> {
+        self.import_auth_json_with_format(bytes, AuthFileFormat::Codex)
+            .await
+    }
+
+    /// Format-aware variant of [`Self::import_auth_json`].  `sub2api` files are
+    /// multi-account; use [`Self::import_codex_accounts`] for them.
+    pub async fn import_auth_json_with_format(
+        &self,
+        bytes: &[u8],
+        format: AuthFileFormat,
+    ) -> Result<LoginResult, ProviderError> {
         let parsed: Value =
             serde_json::from_slice(bytes).map_err(|_| ProviderError::ImportFailed)?;
-        let payload = parse_auth_json(&parsed)?;
-        let (payload, refreshed_at) = if token_expired(&payload) {
-            let refreshed = self.refresh_payload(&payload).await?;
-            (refreshed.payload, refreshed.last_refreshed_at)
-        } else {
-            (
-                payload,
-                parsed
+        let (payload, last_refresh) = match format {
+            AuthFileFormat::Codex => {
+                let last_refresh = parsed
                     .get("last_refresh")
                     .and_then(Value::as_str)
-                    .map(str::to_owned),
-            )
+                    .map(str::to_owned);
+                (parse_auth_json(&parsed)?, last_refresh)
+            }
+            AuthFileFormat::Cpa => {
+                // CLIProxyAPI keeps its own bookkeeping in `last_refresh`; both
+                // formats agree on that field name.
+                let last_refresh = parsed
+                    .get("last_refresh")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                (parse_cpa_auth_json(&parsed)?, last_refresh)
+            }
+            AuthFileFormat::Sub2api => {
+                return Err(ProviderError::ImportFailed);
+            }
+        };
+        self.import_codex_account(CodexAccountPayload { label: None, payload })
+            .await
+            .map(|result| LoginResult {
+                last_refreshed_at: last_refresh.or(result.last_refreshed_at),
+                ..result
+            })
+    }
+
+    /// Shared tail of every import path: refresh an expired token, then turn
+    /// the normalized payload into a login result.
+    pub async fn import_codex_account(
+        &self,
+        account: CodexAccountPayload,
+    ) -> Result<LoginResult, ProviderError> {
+        let (payload, refreshed_at) = if token_expired(&account.payload) {
+            let refreshed = self.refresh_payload(&account.payload).await?;
+            (refreshed.payload, refreshed.last_refreshed_at)
+        } else {
+            (account.payload, None)
         };
         login_result_from_payload(payload, refreshed_at)
+    }
+
+    /// Extract every Codex-usable account from a sub2api admin-data export.
+    /// Returns the importable accounts plus the total entry count so the
+    /// caller can report how many were skipped (non-Codex platforms,
+    /// credential-less entries, and per-account failures).
+    pub fn parse_sub2api_accounts(
+        bytes: &[u8],
+    ) -> Result<(Vec<CodexAccountPayload>, usize), ProviderError> {
+        let parsed: Value =
+            serde_json::from_slice(bytes).map_err(|_| ProviderError::ImportFailed)?;
+        let total = parsed
+            .get("accounts")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let accounts = sub2api_codex_accounts(&parsed)?;
+        Ok((accounts, total))
     }
 
     /// Refresh a token using the OAuth crate. ID/account information is retained from the
@@ -478,13 +609,117 @@ async fn oauth_callback(
     (StatusCode::OK, "Codex login complete; return to Gateway.")
 }
 
+/// Detect a sub2api export document (`type: "sub2api-data"`).
+fn is_sub2api_doc(value: &Value) -> bool {
+    value
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|ty| ty == "sub2api-data")
+}
+
+/// Parse a single sub2api account entry into a provider payload.
+///
+/// Field mapping: `account_id` is sourced from `credentials.chatgpt_account_id`
+/// (sub2api's name for the same field). `expires_at` prefers the explicit
+/// `credentials.expires_at` timestamp, falling back to the JWT `exp` claim.
+fn parse_sub2api_account(account: &Value) -> Result<ProviderPayload, ProviderError> {
+    let credentials = account
+        .get("credentials")
+        .ok_or(ProviderError::ImportFailed)?;
+    let id_token = required_string(credentials, "id_token", ProviderError::ImportFailed)?;
+    let access_token = required_string(credentials, "access_token", ProviderError::ImportFailed)?;
+    let refresh_token = required_string(credentials, "refresh_token", ProviderError::ImportFailed)?;
+    let account_id = required_string(
+        credentials,
+        "chatgpt_account_id",
+        ProviderError::ImportFailed,
+    )?;
+    let expires_at = credentials
+        .get("expires_at")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            expires_at_from_jwt(
+                credentials
+                    .get("access_token")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            )
+        });
+    let mut payload = json!({
+        "version": 1,
+        "id_token": id_token,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "account_id": account_id,
+    });
+    if let Some(expires_at) = expires_at {
+        payload["expires_at"] = json!(expires_at);
+    }
+    Ok(ProviderPayload::new(payload))
+}
+
 fn parse_auth_json(value: &Value) -> Result<ProviderPayload, ProviderError> {
+    // sub2api exports carry multiple accounts; import the first one here. The
+    // command layer splits the full document so every account is imported.
+    if is_sub2api_doc(value) {
+        let accounts = value.get("accounts").and_then(Value::as_array);
+        let account = accounts
+            .and_then(|accounts| accounts.first())
+            .ok_or(ProviderError::ImportFailed)?;
+        return parse_sub2api_account(account);
+    }
     let auth_mode = required_string(value, "auth_mode", ProviderError::ImportFailed)?;
     if auth_mode != "chatgpt" || !value.get("OPENAI_API_KEY").is_some() {
         return Err(ProviderError::ImportFailed);
     }
     let _last_refresh = required_string(value, "last_refresh", ProviderError::ImportFailed)?;
     let tokens = value.get("tokens").ok_or(ProviderError::ImportFailed)?;
+    codex_payload_from_tokens(tokens)
+}
+
+/// CLIProxyAPI (`auths/*.json`) stores the same Codex token set flattened to
+/// the top level.  `type` must say `codex`; its extra bookkeeping fields
+/// (`email`, `expired`) are ignored.
+fn parse_cpa_auth_json(value: &Value) -> Result<ProviderPayload, ProviderError> {
+    if value.get("type").and_then(Value::as_str) != Some("codex") {
+        return Err(ProviderError::ImportFailed);
+    }
+    codex_payload_from_tokens(value)
+}
+
+/// One normalized Codex credential set extracted from an auth file, with the
+/// optional display label the source format carries (sub2api account names).
+#[derive(Debug)]
+pub struct CodexAccountPayload {
+    pub label: Option<String>,
+    pub payload: ProviderPayload,
+}
+
+/// Supported third-party auth-file layouts for the import dropdown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthFileFormat {
+    /// Native Codex CLI `auth.json` (nested under `tokens`).
+    Codex,
+    /// CLIProxyAPI flat token file (`auths/*.json`, `type: "codex"`).
+    Cpa,
+    /// sub2api admin-data export (multi-account, `accounts[].platform`).
+    Sub2api,
+}
+
+impl AuthFileFormat {
+    pub fn from_name(name: &str) -> Result<Self, ProviderError> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "codex" => Ok(Self::Codex),
+            "cpa" => Ok(Self::Cpa),
+            "sub2api" => Ok(Self::Sub2api),
+            _ => Err(ProviderError::ImportFailed),
+        }
+    }
+}
+
+fn codex_payload_from_tokens(tokens: &Value) -> Result<ProviderPayload, ProviderError> {
     let id_token = required_string(tokens, "id_token", ProviderError::ImportFailed)?;
     let access_token = required_string(tokens, "access_token", ProviderError::ImportFailed)?;
     let refresh_token = required_string(tokens, "refresh_token", ProviderError::ImportFailed)?;
@@ -497,6 +732,44 @@ fn parse_auth_json(value: &Value) -> Result<ProviderPayload, ProviderError> {
         "account_id": account_id,
         "expires_at": expires_at_from_jwt(tokens.get("access_token").and_then(Value::as_str).unwrap_or_default()),
     })))
+}
+
+/// Extract every importable Codex account from a parsed sub2api admin-data
+/// export.  Only `platform == "openai"` accounts whose credentials carry the
+/// full four-field token set qualify; everything else is skipped (the command
+/// layer surfaces the skip count).
+fn sub2api_codex_accounts(
+    value: &Value,
+) -> Result<Vec<CodexAccountPayload>, ProviderError> {
+    let mut accounts = Vec::new();
+    for entry in value.get("accounts").and_then(Value::as_array).unwrap_or(&Vec::new()) {
+        if entry.get("platform").and_then(Value::as_str) != Some("openai") {
+            continue;
+        }
+        let credentials = match entry.get("credentials").and_then(Value::as_object) {
+            Some(credentials) => credentials,
+            None => continue,
+        };
+        // sub2api stores the ChatGPT account id as `chatgpt_account_id`
+        // (openai_oauth_service.go); normalize it to the `account_id` key the
+        // shared token extractor expects.  An explicit `account_id` wins.
+        let mut normalized = credentials.clone();
+        if !normalized.contains_key("account_id") {
+            if let Some(id) = normalized.get("chatgpt_account_id") {
+                normalized.insert("account_id".to_owned(), id.clone());
+            }
+        }
+        let Ok(payload) = codex_payload_from_tokens(&Value::Object(normalized)) else {
+            continue;
+        };
+        let label = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .map(str::to_owned);
+        accounts.push(CodexAccountPayload { label, payload });
+    }
+    Ok(accounts)
 }
 
 fn login_result_from_payload(
@@ -584,18 +857,9 @@ fn required_string(
         .ok_or(error)
 }
 
-fn write_auth_json_with_rename<F>(
-    path: &Path,
-    payload: &ProviderPayload,
-    rename: F,
-) -> Result<AuthJsonWriteResult, ProviderError>
-where
-    F: Fn(&Path, &Path) -> io::Result<()>,
-{
-    let parent = path
-        .parent()
-        .filter(|parent| parent.is_dir())
-        .ok_or(ProviderError::Storage)?;
+/// Serialize the Codex auth.json document for an account payload.
+/// Shared by the atomic file exporter and the Web 管理面板 content export.
+fn encode_auth_json(payload: &ProviderPayload) -> Result<Vec<u8>, ProviderError> {
     let id_token = required_string(
         payload.as_value(),
         "id_token",
@@ -616,7 +880,7 @@ where
         "account_id",
         ProviderError::InvalidPayload,
     )?;
-    let encoded = serde_json::to_vec_pretty(&json!({
+    serde_json::to_vec_pretty(&json!({
         "auth_mode": "chatgpt",
         "OPENAI_API_KEY": Value::Null,
         "tokens": {
@@ -627,7 +891,30 @@ where
         },
         "last_refresh": Utc::now().to_rfc3339(),
     }))
-    .map_err(|_| ProviderError::Storage)?;
+    .map_err(|_| ProviderError::Storage)
+}
+
+impl CodexLogin {
+    /// Web 管理面板用：导出 auth.json 内容（不落盘）。
+    pub fn export_auth_json_content(payload: &ProviderPayload) -> Result<String, ProviderError> {
+        let bytes = encode_auth_json(payload)?;
+        String::from_utf8(bytes).map_err(|_| ProviderError::Storage)
+    }
+}
+
+fn write_auth_json_with_rename<F>(
+    path: &Path,
+    payload: &ProviderPayload,
+    rename: F,
+) -> Result<AuthJsonWriteResult, ProviderError>
+where
+    F: Fn(&Path, &Path) -> io::Result<()>,
+{
+    let parent = path
+        .parent()
+        .filter(|parent| parent.is_dir())
+        .ok_or(ProviderError::Storage)?;
+    let encoded = encode_auth_json(payload)?;
     let stamp = Utc::now().format("%Y%m%d%H%M%S%f");
     let filename = path
         .file_name()
@@ -887,6 +1174,21 @@ mod tests {
             );
             Ok(())
         }
+        async fn set_step(&self, _step: super::super::LoginStep) {}
+        async fn present_device_authorization(
+            &self,
+            _url: &str,
+            _code: &str,
+            _expires_at: Option<String>,
+        ) -> Result<(), ProviderError> {
+            Ok(())
+        }
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+        async fn cancelled(&self) {
+            std::future::pending::<()>().await;
+        }
     }
 
     #[tokio::test]
@@ -909,6 +1211,21 @@ mod tests {
             async fn open_browser(&self, url: &str) -> Result<(), ProviderError> {
                 *self.0.lock().await = Some(url.to_owned());
                 Ok(())
+            }
+            async fn set_step(&self, _step: super::super::LoginStep) {}
+            async fn present_device_authorization(
+                &self,
+                _url: &str,
+                _code: &str,
+                _expires_at: Option<String>,
+            ) -> Result<(), ProviderError> {
+                Ok(())
+            }
+            fn is_cancelled(&self) -> bool {
+                false
+            }
+            async fn cancelled(&self) {
+                std::future::pending::<()>().await;
             }
         }
         let capture = CaptureRuntime::default();
@@ -966,6 +1283,27 @@ mod tests {
                 let _ = self.cancellation.send(true);
                 Ok(())
             }
+            async fn set_step(&self, _step: super::super::LoginStep) {}
+            async fn present_device_authorization(
+                &self,
+                _url: &str,
+                _code: &str,
+                _expires_at: Option<String>,
+            ) -> Result<(), ProviderError> {
+                Ok(())
+            }
+            fn is_cancelled(&self) -> bool {
+                *self.cancellation.borrow()
+            }
+            async fn cancelled(&self) {
+                let mut receiver = self.cancellation.subscribe();
+                // Cancel is delivered through `send(true)`; wait for it.
+                while !*receiver.borrow() {
+                    if receiver.changed().await.is_err() {
+                        return;
+                    }
+                }
+            }
         }
 
         let (token_url, hits, server) = mock_oauth().await;
@@ -1017,6 +1355,88 @@ mod tests {
     }
 
     #[test]
+    fn sub2api_export_first_account_is_parsed_as_codex_payload() {
+        let fixture = json!({
+            "type": "sub2api-data",
+            "version": 1,
+            "accounts": [
+                {
+                    "platform": "openai",
+                    "type": "oauth",
+                    "credentials": {
+                        "id_token": "id-token",
+                        "access_token": "access-token",
+                        "refresh_token": "refresh-token",
+                        "chatgpt_account_id": "account-1"
+                    }
+                },
+                {
+                    "platform": "anthropic",
+                    "type": "oauth",
+                    "credentials": {}
+                }
+            ]
+        });
+        let payload = parse_auth_json(&fixture).unwrap();
+        let value = payload.as_value();
+        assert_eq!(value["account_id"], "account-1");
+        assert_eq!(value["refresh_token"], "refresh-token");
+        assert_eq!(value["access_token"], "access-token");
+        assert_eq!(value["id_token"], "id-token");
+    }
+
+    #[test]
+    fn sub2api_export_without_accounts_is_rejected() {
+        let fixture = json!({"type": "sub2api-data", "accounts": []});
+        assert_eq!(
+            parse_auth_json(&fixture).unwrap_err(),
+            ProviderError::ImportFailed
+        );
+    }
+
+    #[test]
+    fn sub2api_account_with_expires_at_is_preserved() {
+        let fixture = json!({
+            "type": "sub2api-data",
+            "accounts": [{
+                "platform": "openai",
+                "type": "oauth",
+                "credentials": {
+                    "id_token": "id-token",
+                    "access_token": "access-token",
+                    "refresh_token": "refresh-token",
+                    "chatgpt_account_id": "account-1",
+                    "expires_at": "2099-01-01T00:00:00Z"
+                }
+            }]
+        });
+        let payload = parse_auth_json(&fixture).unwrap();
+        assert_eq!(payload.as_value()["expires_at"], "2099-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn sub2api_account_id_falls_back_to_account_id_field() {
+        let fixture = json!({
+            "type": "sub2api-data",
+            "accounts": [{
+                "platform": "openai",
+                "type": "oauth",
+                "credentials": {
+                    "id_token": "id-token",
+                    "access_token": "access-token",
+                    "refresh_token": "refresh-token",
+                    "account_id": "fallback-acct"
+                }
+            }]
+        });
+        // chatgpt_account_id is missing → should fail (required field)
+        assert_eq!(
+            parse_auth_json(&fixture).unwrap_err(),
+            ProviderError::ImportFailed
+        );
+    }
+
+    #[test]
     fn export_is_nested_private_backed_up_and_preserves_old_file_if_rename_fails() {
         let directory =
             std::env::temp_dir().join(format!("waliapi-codex-login-{}", uuid::Uuid::new_v4()));
@@ -1052,5 +1472,181 @@ mod tests {
         assert_eq!(written["tokens"]["account_id"], "account-1");
         assert!(result.backup_path.is_none());
         fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// CLIProxyAPI `auths/*.json` fixture: the Codex tokens flattened to the
+    /// top level plus its own bookkeeping fields (`type`, `email`, `expired`).
+    fn cpa_fixture() -> Value {
+        json!({
+            "id_token": ID, "access_token": ACCESS, "refresh_token": REFRESH,
+            "account_id": "cpa-account-1", "last_refresh": "2026-08-20T00:00:00Z",
+            "email": "cpa@example.test", "type": "codex", "expired": "2026-09-01T00:00:00Z"
+        })
+    }
+
+    #[test]
+    fn cpa_flat_auth_imports_into_the_same_payload_shape() {
+        let parsed: Value = cpa_fixture();
+        let payload = parse_cpa_auth_json(&parsed).unwrap();
+        assert_eq!(payload.as_value()["account_id"], "cpa-account-1");
+        assert_eq!(payload.as_value()["refresh_token"], REFRESH);
+        assert_eq!(payload.as_value()["access_token"], ACCESS);
+        assert_eq!(payload.as_value()["id_token"], ID);
+    }
+
+    #[test]
+    fn cpa_rejects_non_codex_type_and_missing_fields() {
+        let mut wrong_type = cpa_fixture();
+        wrong_type["type"] = json!("claude");
+        assert_eq!(
+            parse_cpa_auth_json(&wrong_type).unwrap_err(),
+            ProviderError::ImportFailed
+        );
+        let mut missing = cpa_fixture();
+        missing.as_object_mut().unwrap().remove("refresh_token");
+        assert_eq!(
+            parse_cpa_auth_json(&missing).unwrap_err(),
+            ProviderError::ImportFailed
+        );
+    }
+
+    #[test]
+    fn sub2api_openai_accounts_are_extracted_and_others_skipped() {
+        // Synthetic normalization-variant fixture: real sub2api exports carry
+        // `chatgpt_account_id` + `type: "sub2api-data"` (see the regression
+        // test below); an explicit `account_id` must win over normalization.
+        let fixture = json!({
+            "type": "accounts", "version": 1,
+            "accounts": [
+                {
+                    "name": "codex-main",
+                    "platform": "openai", "type": "oauth",
+                    "credentials": {
+                        "access_token": ACCESS, "refresh_token": REFRESH,
+                        "id_token": ID, "account_id": "sub2api-a"
+                    }
+                },
+                {
+                    "name": "claude-side",
+                    "platform": "anthropic", "type": "oauth",
+                    "credentials": {"session_key": "sk-ant-..."}
+                },
+                {
+                    "name": "no-credentials",
+                    "platform": "openai", "type": "oauth",
+                    "credentials": {}
+                }
+            ]
+        });
+        let accounts = sub2api_codex_accounts(&fixture).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].label.as_deref(), Some("codex-main"));
+        assert_eq!(accounts[0].payload.as_value()["account_id"], "sub2api-a");
+    }
+
+    #[test]
+    fn sub2api_real_export_uses_chatgpt_account_id() {
+        // Real sub2api admin-data export shape (backend
+        // openai_oauth_service.go writes `chatgpt_account_id`, not
+        // `account_id`; extra bookkeeping keys like email/expires_at are
+        // ignored).  Regression: the sole account used to be silently
+        // skipped, surfacing as "导入失败" for a valid file.
+        let fixture = json!({
+            "type": "sub2api-data", "version": 1,
+            "exported_at": "2026-08-26T08:31:47+00:00",
+            "accounts": [
+                {
+                    "name": "jennifersimon497104t@outlook.com_40刀",
+                    "platform": "openai", "type": "oauth",
+                    "credentials": {
+                        "access_token": ACCESS, "refresh_token": REFRESH,
+                        "id_token": ID,
+                        "chatgpt_account_id": "real-export-id",
+                        "email": "jennifersimon497104t@outlook.com",
+                        "expires_at": "2026-08-26T09:31:47+00:00"
+                    }
+                }
+            ]
+        });
+        let accounts = sub2api_codex_accounts(&fixture).unwrap();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].payload.as_value()["account_id"], "real-export-id");
+        assert_eq!(
+            accounts[0].label.as_deref(),
+            Some("jennifersimon497104t@outlook.com_40刀")
+        );
+    }
+
+    #[test]
+    fn sub2api_without_any_importable_account_reports_skip_count() {
+        let only_claude = json!({
+            "accounts": [{"name": "x", "platform": "anthropic", "type": "oauth", "credentials": {}}]
+        });
+        assert!(sub2api_codex_accounts(&only_claude).unwrap().is_empty());
+        assert!(sub2api_codex_accounts(&json!({"accounts": []}))
+            .unwrap()
+            .is_empty());
+        assert!(sub2api_codex_accounts(&json!({})).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn import_dispatches_by_format() {
+        let (token_url, _hits, server) = mock_oauth().await;
+        let login = CodexLogin::with_endpoints("http://127.0.0.1/authorize", token_url);
+
+        // codex format (default) still works.
+        let nested = json!({
+            "auth_mode": "chatgpt", "OPENAI_API_KEY": null, "last_refresh": "2026-08-20T00:00:00Z",
+            "tokens": {"id_token": ID, "access_token": ACCESS, "refresh_token": REFRESH, "account_id": "fmt-codex"}
+        });
+        let imported = login
+            .import_auth_json_with_format(
+                &serde_json::to_vec(&nested).unwrap(),
+                AuthFileFormat::Codex,
+            )
+            .await
+            .unwrap();
+        assert_eq!(imported.account_id, "fmt-codex");
+
+        // cpa flat format maps onto the same payload.
+        let imported = login
+            .import_auth_json_with_format(
+                &serde_json::to_vec(&cpa_fixture()).unwrap(),
+                AuthFileFormat::Cpa,
+            )
+            .await
+            .unwrap();
+        assert_eq!(imported.account_id, "cpa-account-1");
+
+        // Unknown format is rejected as a plain parse failure.
+        assert!(matches!(
+            AuthFileFormat::from_name("yaml"),
+            Err(ProviderError::ImportFailed)
+        ));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sub2api_import_refreshes_expired_token_and_keeps_label() {
+        let (token_url, hits, server) = mock_oauth().await;
+        let login = CodexLogin::with_endpoints("http://127.0.0.1/authorize", token_url);
+        let expired = jwt(json!({"exp": 1, "email": "person@example.test", "plan_type": "plus"}));
+        let fixture = json!({
+            "accounts": [
+                {"name": "expired-one", "platform": "openai", "type": "oauth",
+                 "credentials": {"access_token": expired, "refresh_token": REFRESH,
+                                 "id_token": expired, "account_id": "sub2api-exp"}}
+            ]
+        });
+        let mut accounts = sub2api_codex_accounts(&fixture).unwrap();
+        assert_eq!(accounts.len(), 1);
+        let result = login
+            .import_codex_account(accounts.remove(0))
+            .await
+            .unwrap();
+        assert_eq!(result.account_id, "sub2api-exp");
+        assert_eq!(hits.load(Ordering::SeqCst), 1, "expired token must refresh");
+        assert_eq!(result.label, "person@example.test");
+        server.abort();
     }
 }

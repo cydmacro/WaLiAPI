@@ -4,9 +4,9 @@
 
 ### 本地 LLM API 网关 · 多协议接入 · 知识库 RAG · MCP 工具服务
 
-[![Version](https://img.shields.io/badge/version-0.1.9-blue.svg)](./src-tauri/tauri.conf.json)
+[![Version](https://img.shields.io/badge/version-0.2.3-blue.svg)](./src-tauri/tauri.conf.json)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
-[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](#-安装使用)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](#-使用方式)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-orange.svg)](https://tauri.app)
 
 </div>
@@ -21,11 +21,11 @@
 ## 📑 目录
 
 - [贡献者](#-贡献者)
+- [使用方式](#-使用方式)
 - [工作原理](#-工作原理)
 - [核心功能](#-核心功能)
 - [多协议接入](#-多协议接入)
 - [技术栈](#-技术栈)
-- [安装使用](#-安装使用)
 - [项目结构](#-项目结构)
 - [版本历史](#-版本历史)
 - [许可证](#-许可证)
@@ -40,16 +40,179 @@
 
 | | 贡献者 | GitHub | 提交 | 代码变更 | 主要贡献 |
 |:---:|:---|:---|:---:|:---|:---|
-| 🏆 | **小傅哥** | [@fuzhengwei](https://github.com/fuzhengwei) | 217 | `+73,838 / -15,280` | 项目创建者 · 核心架构 · 多渠道网关 · 协议转换 · 安全审计 · 知识库引擎 · Wiki 知识引擎 · MCP Server |
-| ⚡ | **xian** | [@zsxink](https://github.com/zsxink) | 95 | `+70,112 / -9,074` | Anthropic Messages 协议兼容 · 渠道协议重构（T01-T14）· codec 加固 · SSRF 防护 · SSE 帧重组 · models 接口 |
-| 🔧 | **mw** | [@maowei0427](https://github.com/maowei0427) | 6 | `+1,105 / -197` | 日志响应内容记录 · Trace ID 追踪 · 详情页体验优化 · 知识库 embedding 批次配置 |
+| 🏆 | **小傅哥** | [@fuzhengwei](https://github.com/fuzhengwei) | 260 | `+91,762 / -16,344` | 项目创建者 · 核心架构 · 多渠道网关 · 协议转换 · 安全审计 · 知识库引擎 · Wiki 知识引擎 · MCP Server |
+| ⚡ | **xian** | [@zsxink](https://github.com/zsxink) | 135 | `+96,558 / -24,357` | Anthropic Messages 协议兼容 · 渠道协议重构（T01-T14）· codec 加固 · SSRF 防护 · SSE 帧重组 · models 接口 · Kimi Code Auth · protocol 模块结构化重构 |
+| 🐳 | **Fla1337** | [@Fla1337](https://github.com/Fla1337) | 14 | `+4,997 / -1,124` | Web 管理面板 · Docker / headless 部署 · waliapi-web 二进制 · 多阶段镜像构建 · Web 管理面板用户设置 |
+| 🔧 | **mw** | [@maowei0427](https://github.com/maowei0427) | 9 | `+1,228 / -244` | 日志响应内容记录 · Trace ID 追踪 · 详情页体验优化 · 知识库 embedding 批次配置 |
 | 🐛 | **lianggq** | [@GQingL](https://github.com/GQingL) | 1 | `+91 / -9` | 日志日期筛选修复 · macOS 渠道删除按钮修复 |
 
 </div>
 
 ---
 
-## 🧭 工作原理
+## 🚀 使用方式
+
+WaLiAPI 提供两种部署方式：**桌面端安装**（适合个人开发者在本地使用）和 **Docker 部署**（适合团队或云服务器长期运行）。
+
+### 方式一：桌面端安装（推荐个人使用）
+
+#### 1. 下载安装包
+
+从 GitHub Releases 或网盘下载对应平台安装包：
+
+- GitHub: [https://github.com/fuzhengwei/WaLiAPI/releases](https://github.com/fuzhengwei/WaLiAPI/releases)
+- 网盘: [https://drive.weixin.qq.com/s?k=ACMA4AfQABU4S23jg8#/](https://drive.weixin.qq.com/s?k=ACMA4AfQABU4S23jg8#/)
+
+| 平台 | 格式 | 架构 |
+|:---|:---|:---|
+| macOS | `.dmg` | ARM64 (Apple Silicon) |
+| Windows | `.msi` / `.exe` | x64 |
+| Linux | `.deb` / `.AppImage` | x64 |
+
+#### 2. 配置渠道
+
+打开 WaLiAPI →「渠道管理」→「新建渠道」→ 填写名称、Base URL、API Key、支持的模型 → 保存。
+
+#### 3. 创建密钥
+
+「API 密钥」→「新建密钥」→ 生成 `sk-waliapi-*` 格式的本地访问令牌。
+
+#### 4. 下游接入
+
+在 ChatBox / NextChat / OpenAI SDK / WaLiCode 中配置：
+
+- **Base URL**: `http://127.0.0.1:8777/v1`
+- **API Key**: 创建的 `sk-waliapi-...` 密钥
+
+#### 5. 应用配置（可选）
+
+在「应用配置」页面选择已安装的 AI 编程工具，一键写入网关地址和密钥，无需手动编辑配置文件。
+
+### 方式二：Docker 部署（推荐云服务器/团队使用）
+
+WaLiAPI 提供 Docker 镜像，适合部署到 Linux 云服务器长期运行。镜像采用多阶段构建：Node/pnpm 编译前端，Rust 编译服务端二进制，运行时使用非 root 用户；SQLite 数据持久化在 `/data`。
+
+#### 快速启动
+
+使用 Docker Hub 镜像 `fuzhengwei/waliapi` 一键部署：
+
+```bash
+# 拉取镜像
+docker pull fuzhengwei/waliapi:latest
+
+# 生成管理令牌
+export WALIAPI_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export WALIAPI_MCP_TOKEN="$(openssl rand -hex 32)"
+
+# 启动容器 
+docker run -d --name waliapi \
+  -p 127.0.0.1:8777:8777 \
+  -v waliapi-data:/data \
+  -e WALIAPI_ADMIN_TOKEN \
+  -e WALIAPI_MCP_TOKEN \
+  fuzhengwei/waliapi:latest
+
+docker run -d --name waliapi \
+  -p 127.0.0.1:8777:8777 \
+  -v waliapi-data:/data \
+  -e WALIAPI_ADMIN_TOKEN \
+  -e WALIAPI_MCP_TOKEN \
+  registry.cn-hangzhou.aliyuncs.com/xfg-studio/waliapi:0.2.5-amd64
+
+# 验证服务
+ curl http://127.0.0.1:8777/health
+```
+
+#### 使用 Docker Compose
+
+从源码构建部署（也可直接使用上面的镜像）：
+
+```bash
+git clone https://github.com/fuzhengwei/WaLiAPI.git
+cd WaLiAPI
+export WALIAPI_ADMIN_TOKEN="$(openssl rand -hex 32)"
+export WALIAPI_MCP_TOKEN="$(openssl rand -hex 32)"
+docker compose up -d --build
+curl http://127.0.0.1:8777/health
+```
+
+#### 配置说明
+
+| 环境变量 | 说明 | 默认值 |
+|:---|:---|:---|
+| `WALIAPI_HOST` | 监听地址 | `0.0.0.0`（Docker）/ `127.0.0.1`（桌面） |
+| `WALIAPI_PORT` | 监听端口 | `8777` |
+| `WALIAPI_DATA_DIR` | 数据目录（SQLite + 知识库索引） | `/data` |
+| `WALIAPI_ADMIN_TOKEN` | 管理面 + KB/Wiki REST 认证令牌（≥32 字符） | 必填 |
+| `WALIAPI_MCP_TOKEN` | MCP 端点认证令牌（≥32 字符，须与 ADMIN 不同） | 必填 |
+| `WALIAPI_PUBLIC_URL` | 公网访问地址（生成客户端配置时使用） | — |
+| `WALIAPI_WEB_DIR` | 前端静态资源目录 | `/app/dist` |
+
+#### 反向代理与 HTTPS
+
+Compose 默认只发布到宿主机 `127.0.0.1`，生产环境不要把端口直接暴露到公网。推荐使用 Caddy 或 Nginx 终止 HTTPS 后反代到 `127.0.0.1:8777`。Caddy 配置域名后会自动申请和续期证书，示例配置见 [`deploy/caddy/Caddyfile.example`](deploy/caddy/Caddyfile.example)。
+
+#### 认证体系
+
+Web 管理面、MCP 和 `/v1` 数据面使用三个互不通用的凭证域：
+
+- **后台管理 + KB/Wiki REST**：`WALIAPI_ADMIN_TOKEN`
+- **外部 Agent MCP**：`WALIAPI_MCP_TOKEN`（权限隔离）
+- **数据面 API**：后台创建的 `sk-waliapi-*` 密钥
+
+所有管理/服务路由都不继承数据面的宽松 CORS。反向代理只负责 TLS 和转发，不得移除或绕过认证头。
+
+<details>
+<summary>📦 不使用 Docker：systemd 部署</summary>
+
+先执行 `pnpm build` 和 `cargo build --release --manifest-path src-tauri/Cargo.toml --bin waliapi-server`。将 release 二进制和前端 `dist/` 放到 `/opt/waliapi/`，创建 `waliapi` 系统用户。systemd 沙箱通过 `StateDirectory=waliapi` 创建并授权固定的数据目录 `/var/lib/waliapi`；若确需改到其他目录，必须同步修改 unit 的可写路径。
+
+用仅 root 可读的权限安装环境文件，再填写管理员 token：
+
+```bash
+sudo install -Dm600 deploy/systemd/waliapi.env.example /etc/waliapi/waliapi.env
+sudo chown root:root /etc/waliapi/waliapi.env
+sudoedit /etc/waliapi/waliapi.env
+```
+
+然后安装服务：
+
+```bash
+sudo install -Dm644 deploy/systemd/waliapi.service /etc/systemd/system/waliapi.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now waliapi
+sudo systemctl status waliapi
+```
+
+</details>
+
+<details>
+<summary>🔧 GitHub Actions 发布</summary>
+
+[`release-web.yml`](.github/workflows/release-web.yml) 可以直接生成两类 Linux Web 产物：
+
+- `waliapi-web-<version>-linux-x86_64.tar.gz`：包含 `waliapi-server`、`dist/`、systemd 和 Caddy 示例；每次手动运行都会保存为 Workflow Artifact。
+- `ghcr.io/<owner>/<repository>:<version>`：通过 GHCR 发布的 `linux/amd64` Docker 镜像。
+
+推送 `web-v*` 标签会创建 GitHub Release、上传二进制包，并发布带版本号和 `latest` 标签的镜像：
+
+```bash
+git tag web-v0.2.1
+git push origin web-v0.2.1
+```
+
+也可以从 Actions 页面手动运行；默认只构建和验证 Docker 镜像，勾选 `publish_image` 才会推送到 GHCR。工作流不需要、也不会读取管理员 token。镜像和二进制包都是无密钥的通用产物，必须在运行时注入。
+
+</details>
+
+#### 数据备份与运维
+
+- 保持单实例运行（SQLite 不支持多个写入实例共享同一数据目录）
+- 定期在停机窗口或使用 SQLite 一致性备份方式备份 `/data`（systemd 部署为 `/var/lib/waliapi`）
+- 升级前保留可回滚副本
+- 管理员 token、渠道密钥和数据库备份都属于敏感数据，应限制文件权限并通过 HTTPS 传输
+
+---
 
 WaLiAPI 作为本地网关，在下游 AI 应用和上游模型供应商之间做协议翻译、负载均衡、安全审计和日志记录。同时内置知识库引擎、Wiki 知识引擎和 MCP Server，让 AI Agent 能直接检索私有知识。
 
@@ -107,6 +270,9 @@ graph TD
 
 ### 知识库 RAG 流程
 
+<details>
+<summary>📁 点击展开详情</summary>
+
 ```mermaid
 flowchart TD
     A[用户上传文档] --> B[文档解析器<br/>Markdown / Code / PDF / JSON / YAML]
@@ -124,7 +290,12 @@ flowchart TD
     G --> H[RAG 生成阶段<br/>组装 Top-K 片段 + 对话历史<br/>→ 通过网关转发至 LLM<br/>→ 生成回答 + 来源引用]
 ```
 
+</details>
+
 ### MCP 工具服务
+
+<details>
+<summary>🔗 点击展开详情</summary>
 
 WaLiAPI 内置 MCP (Model Context Protocol) Server，通过 Streamable HTTP + SSE 端点对外暴露 **29 个工具**（知识库 13 个 + Wiki 16 个），任何支持 MCP 的 AI Agent 均可接入：
 
@@ -160,6 +331,8 @@ flowchart LR
 
     MCP --> KB[(知识库 + Wiki<br/>SQLite + HNSW)]
 ```
+
+</details>
 
 ---
 
@@ -268,7 +441,7 @@ WaLiAPI 在网关层做协议翻译，入口多协议，出口统一为 OpenAI C
 | **OpenAI Responses** | `POST /v1/responses` | `Authorization: Bearer sk-waliapi-*` | Responses API 双向转换 |
 | **Anthropic Messages** | `POST /v1/messages` | `x-api-key: sk-waliapi-*` | Anthropic 协议，自动头转换 |
 | **OpenAI Embeddings** | `POST /v1/embeddings` | `Authorization: Bearer sk-waliapi-*` | 向量嵌入，知识库复用 |
-| **模型列表** | `GET /v1/models` | `Authorization: Bearer sk-waliapi-*` | 聚合所有启用渠道的模型 |
+| **模型列表** | `GET /v1/models` | `Authorization: Bearer sk-waliapi-*` | 聚合启用渠道 + Auth 账号的模型 |
 | **健康检查** | `GET /health` | 无 | 服务存活探针 |
 | **MCP** | `POST /mcp` / `GET /mcp` | — | MCP Streamable HTTP + SSE |
 | **知识库 API** | `/api/kb/*` | — | 知识库 CRUD、搜索、RAG |
@@ -316,42 +489,6 @@ curl http://127.0.0.1:8777/v1/messages \
 
 ---
 
-## 📦 安装使用
-
-### 1. 下载安装包
-
-从 GitHub Releases 或网盘下载对应平台安装包：
-
-- GitHub: [https://github.com/fuzhengwei/WaLiAPI/releases](https://github.com/fuzhengwei/WaLiAPI/releases)
-- 网盘: [https://drive.weixin.qq.com/s?k=ACMA4AfQABU4S23jg8#/](https://drive.weixin.qq.com/s?k=ACMA4AfQABU4S23jg8#/)
-
-| 平台 | 格式 | 架构 |
-|:---|:---|:---|
-| macOS | `.dmg` | ARM64 (Apple Silicon) |
-| Windows | `.msi` / `.exe` | x64 |
-| Linux | `.deb` / `.AppImage` | x64 |
-
-### 2. 配置渠道
-
-打开 WaLiAPI →「渠道管理」→「新建渠道」→ 填写名称、Base URL、API Key、支持的模型 → 保存。
-
-### 3. 创建密钥
-
-「API 密钥」→「新建密钥」→ 生成 `sk-waliapi-*` 格式的本地访问令牌。
-
-### 4. 下游接入
-
-在 ChatBox / NextChat / OpenAI SDK / WaLiCode 中配置：
-
-- **Base URL**: `http://127.0.0.1:8777/v1`
-- **API Key**: 创建的 `sk-waliapi-...` 密钥
-
-### 5. 应用配置（可选）
-
-在「应用配置」页面选择已安装的 AI 编程工具，一键写入网关地址和密钥，无需手动编辑配置文件。
-
----
-
 ## 📁 项目结构
 
 ```
@@ -390,12 +527,16 @@ WaLiAPI/
 │   │   │   ├── deepseek.rs           # DeepSeek 适配器
 │   │   │   ├── gemini.rs             # Gemini 适配器
 │   │   │   └── custom.rs            # 自定义适配器
-│   │   ├── protocol/                 # 协议转换层
+│   │   ├── protocol/                 # 协议转换层 (v0.2.1 结构化重构)
 │   │   │   ├── mod.rs                # 双向格式转换
 │   │   │   ├── sse_bridge.rs         # SSE 流桥接 (字节级重组 · CJK 安全)
-│   │   │   ├── codec/                # 编解码器
-│   │   │   │   ├── chat_messages_codec.rs  # Chat↔Messages 严格 codec
-│   │   │   │   └── messages.rs       # Anthropic Messages 转换
+│   │   │   ├── codec/                # 编解码器 (目录化)
+│   │   │   │   ├── chat/             # Chat 协议编解码
+│   │   │   │   ├── messages/         # Anthropic Messages 编解码
+│   │   │   │   ├── responses_codec/  # Responses API 编解码
+│   │   │   │   └── directions/       # 跨协议方向转换
+│   │   │   │       ├── messages_to_responses/
+│   │   │   │       └── responses_to_messages/
 │   │   │   └── responses.rs          # Responses SSE 流式
 │   │   ├── core/                     # 核心逻辑
 │   │   │   ├── proxy.rs              # 代理转发 + 安全扫描 + 重试
@@ -408,7 +549,11 @@ WaLiAPI/
 │   │   │       ├── service.rs        # Auth 服务
 │   │   │       ├── maintenance.rs    # Token 维护/刷新
 │   │   │       ├── codex_login.rs    # Codex 登录流程
-│   │   │       └── codex_backend.rs  # Codex 后端对接
+│   │   │       ├── codex_backend.rs  # Codex 后端对接
+│   │   │       ├── kimi_login.rs     # Kimi 设备 OAuth 登录
+│   │   │       ├── kimi_backend.rs   # Kimi 后端对接
+│   │   │       ├── spec.rs           # Provider 元数据与协议快照
+│   │   │       └── types.rs          # Auth 通用类型
 │   │   ├── security/                 # 安全审计
 │   │   │   ├── scanner.rs            # 风险扫描引擎
 │   │   │   ├── rules.rs              # 规则定义
@@ -469,6 +614,92 @@ WaLiAPI/
 ---
 
 ## 📌 版本历史
+
+### v0.2.3 (2026-08-26)
+
+- 📝 **README 文档完善**：更新代码贡献者信息表（补齐 v0.2.2 Docker / Web 管理面板贡献者 Fla1337，同步各贡献者最新提交量与代码变更统计）
+- 🔧 **版本号统一升级至 0.2.3**（package.json / Cargo.toml / tauri.conf.json / Cargo.lock）
+
+### v0.2.2 (2026-08-26)
+
+#### Web 管理面板（Docker / headless 部署）
+
+- ✨ **Linux headless 服务器部署**：新增 `waliapi-web` 二进制（无桌面窗口），支持 Docker 和 systemd 两种部署方式，适合放在 Linux 服务器上长期运行
+- ✨ **Web 管理面板**：浏览器访问完整管理界面，与桌面版业务能力一致——仪表盘、渠道管理、密钥管理、日志审计、安全规则、知识库、Wiki、MCP、导入导出、应用配置等
+- ✨ **多阶段 Docker 构建**：Node/pnpm 编译前端 → Rust 编译 `waliapi-server` → 运行时使用非 root 用户，SQLite 数据持久化到 `/data`
+- ✨ **GitHub Actions 发布**：推送 `web-v*` 标签自动创建 Release、上传二进制包、发布 Docker 镜像到 GHCR
+- ✨ **systemd 部署支持**：提供 systemd unit 文件和环境变量配置示例，适合不用 Docker 的场景
+- ✨ **Web 管理面板用户设置**：支持修改管理员用户名和密码
+- 🔧 **桌面版自动启动内嵌服务**：移除"随应用启动内嵌服务"开关，桌面版启动后自动运行 HTTP 服务
+- 🔧 **后端重构分离桌面版与 Web 服务**：同一 Rust 代码库编译出桌面版（Tauri 窗口）和 headless 版（纯 HTTP 服务）
+
+#### Web 适配层修复
+
+- 🐛 **`api.ts` 绕过 runtime 适配层**：`api.ts` 直接用 `@tauri-apps/api/core` 的 `invoke`，浏览器环境无 Tauri IPC 全部失败，改为统一走 `runtime.ts` 适配层
+- 🐛 **`runtime.ts` 请求路径和格式不匹配后端**：修正 fetch 路径、body 字段名、响应解析逻辑、补齐 CSRF 头、SSE 路径同步修正
+- 🐛 **`default-run` 缺失导致 `cargo run` 报错**：补上 `default-run = "waliapi"`
+
+#### 流式请求超时修复（502 问题）
+
+- 🐛 **流式请求被总超时掐断**：`reqwest` 的 `.timeout()` 是整个请求总超时（含 SSE 传输），大量对话时 LLM 生成时间超过 `timeout_secs` 连接被掐断，客户端收到 502
+- 🔧 **分离流式/非流式超时策略**：新增 `streaming_client()`（仅 `connect_timeout` 10s，不设总超时）和 `blocking_client()`（`connect_timeout` + 总超时 `timeout_secs`），流式请求不再受总超时限制
+- 🔧 **全链路覆盖**：5 个 adaptor 的 `forward_stream` + `endpoint_executor` + `handlers.rs` + embeddings 全部切换到对应 client
+
+#### 模型映射编辑修复
+
+- 🐛 **模型映射编辑输入丢失**：`useModelMappings` 的 `useEffect` 在每次 prop 变化时重置内部状态，引入 `skipNextSyncRef` + `markSynced()` 跳过内部变更的 round-trip
+
+#### Codec 加固
+
+- 🔧 **Chat store/stream_options 归一化**：归一化 Chat 请求的 `store` 和 `stream_options` 字段
+- 🐛 **thinking none/off 映射修复**：thinking 设为 none/off 时映射为 adaptive + low effort
+- 🐛 **`--help` 参数路由修复**
+
+#### Docker 构建修复
+
+- 🐛 **Rust 基础镜像升级**：rust 1.88 → 1.96
+- 🐛 **Dockerfile.tp 兼容国内镜像**
+- 🔧 **tauri.conf.json 显式指定 mainBinaryName**
+
+- 版本号统一升级至 0.2.2（package.json / Cargo.toml / tauri.conf.json）
+
+### v0.2.1 (2026-08-18)
+
+#### 协议转换层结构化重构
+
+- 🔧 **protocol 模块目录化**：将 protocol 根转换逻辑拆分为独立子模块——codec/chat、codec/messages、codec/responses_codec、directions（messages_to_responses / responses_to_messages），每个方向独立 encode/decode/stream/test，消除 1500 行巨型文件
+- 🔧 **死代码清理与 API 收敛**：清理 protocol 模块遗留 API 和死代码，clippy 告警归零，完成模块结构与 re-export 审计
+- 🔧 **codec 加固**：移植 tool-call 回放保留空 reasoning_content 兼容性优化，修复测试编译问题，全仓 cargo fmt 格式化
+
+#### Kimi Code Auth 账号接入
+
+- ✨ **Kimi 设备 OAuth 登录**：实现 Kimi 设备授权流程（device code → 授权 → token），支持 token 自动刷新
+- ✨ **Provider 中立认证框架**：新增 provider metadata + model protocol snapshot，支持多登录方式扩展
+- ✨ **认证路由集成**：model-level auth profiles 传入 prepared attempts，executor 注册 Kimi 认证尝试
+- ✨ **登录会话管理**：provider-neutral login sessions and commands，通用 login context 与 locked replacement 持久化
+- ✨ **协议感知模型发现**：Kimi 后端协议感知的模型发现与注册
+- ✨ **前端 Auth 面板**：Kimi auth login UI + provider-aware accounts 页面
+- 🐛 **402 订阅无效终态处理**：402 订阅无效分为终态，不再 12h 死循环重试
+- 🐛 **令牌失效原因记录**：invalidation_reason 记录并透出到 DTO，失效账号卡片显示具体失效原因
+- 🐛 **渠道页账号过滤修复**：渠道页按 provider 过滤账号卡片，不再混显
+- ✅ **测试覆盖**：Kimi routing replacement refresh 与协议流程测试
+
+#### 审计日志流式响应修复
+
+- 🐛 **流式响应内容记录修复**：流式请求的审计日志中 `response_choices` 字段此前始终为空，现已正确记录响应内容（content / reasoning_content / tool_calls），与非流式路径行为一致
+- 🔧 **多协议流式累积**：新增 SSE 事件解析器，支持三种流式协议的响应内容累积：
+  - OpenAI Chat Completions（`choices[].delta.content` / `reasoning_content` / `tool_calls`）
+  - Anthropic Messages（`content_block_delta` 的 `text_delta` / `thinking_delta` / `input_json_delta`）
+  - OpenAI Responses API（`response.output_text.delta` / `response.completed`）
+- 🔧 **StreamPumpCore 扩展**：新增 `accumulated_reasoning`、`response_role`、`finish_reason`、`tool_calls_map` 字段，`build_response_choices()` 方法从累积内容构建标准 JSON
+
+#### 其他
+
+- 121 个文件变更，+22,616 / -14,462 行代码
+- 版本号统一升级至 0.2.1（package.json / Cargo.toml / tauri.conf.json）
+
+<details>
+<summary>📜 查看历史版本</summary>
 
 ### v0.1.9 (2026-08-13)
 
@@ -564,7 +795,9 @@ WaLiAPI/
 
 #### /v1/models 接口
 
-- 新增兼容 OpenAI + Anthropic 格式的 `/v1/models` 接口，聚合所有启用渠道的模型列表
+- 兼容 OpenAI + Anthropic 格式的 `/v1/models` 接口，聚合**启用渠道 + Auth 账号**的完整模型列表
+- 渠道模型来自 `models` 列表与 `model_mapping` 源别名；Auth 账号模型来自同步快照中 `available` 且未 `unavailable` 的条目及其 `model_mapping` 源别名
+- 渠道与账号模型统一去重，渠道优先（`owned_by` 归属渠道），账号模型 `owned_by` 为 provider；禁用 / 非活跃账号不参与聚合
 
 #### 数据库迁移备份
 
@@ -616,11 +849,41 @@ WaLiAPI/
 - 设置中心（主题/托盘/自启/重试）
 - SSE 流式响应转发
 
+</details>
+
 ---
 
 ## 📄 License
 
 [MIT](./LICENSE)
+
+本项目基于 MIT 开源协议发布，具有以下权利和说明：
+
+### ✅ 你可以
+
+- **商业使用**：可将 WaLiAPI 用于商业项目、企业内部工具或 SaaS 服务，无需支付授权费用
+- **个人使用**：个人开发者可免费下载、安装和使用
+- **二次开发**：可基于本项目进行修改、扩展和定制，满足业务需求
+- **分发与部署**：可在组织内部或向客户分发部署
+- **私有化部署**：支持完全离线的私有化部署，数据不出本地
+
+### ⚠️ 需要注意
+
+- 保留原始版权声明和许可证声明
+- 二次开发后的衍生项目建议开源回馈社区
+- 本项目不提供任何形式的担保，使用风险自负
+- 如将 WaLiAPI 作为商业产品的一部分分发，建议在产品文档中注明基于 WaLiAPI 构建
+
+### 💡 常见场景
+
+| 场景 | 是否允许 |
+|:---|:---:|
+| 个人本地使用 | ✅ |
+| 公司内部部署 | ✅ |
+| 商业产品集成 | ✅ |
+| 二次开发后闭源使用 | ✅ |
+| 重新分发销售 | ✅（需保留版权声明） |
+| 移除版权声明后分发 | ❌ |
 
 ---
 

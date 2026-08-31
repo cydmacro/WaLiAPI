@@ -1,18 +1,8 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import {
-  LayoutDashboard,
-  BookOpen,
-  Radio,
-  Key,
-  ScrollText,
-  Settings,
-  Settings2,
-  Server,
-  ChevronRight,
-  Database,
-} from "lucide-react";
+import { LayoutDashboard, BookOpen, Radio, Key, ScrollText, Settings, Settings2, Server, ChevronRight, Database, LogOut } from "lucide-react";
 import { serverApi } from "../../lib/api";
+import { isWebRuntime } from "../../lib/web";
 import type { ServerStatus } from "../../types";
 import packageJson from "../../../package.json";
 
@@ -21,12 +11,26 @@ const navItems = [
   { to: "/usage", icon: BookOpen, label: "使用", subLabel: "API、Codex ... 配置" },
   { to: "/channels", icon: Radio, label: "渠道" },
   { to: "/api-keys", icon: Key, label: "密钥" },
-  { to: "/services", icon: Database, label: "服务", subLabel: "RAG、Wiki、Skills ..." },
+  { to: "/services", icon: Database, label: "服务", subLabel: "RAG、Wiki、MCP ..." },
   { to: "/logs", icon: ScrollText, label: "日志" },
   { to: "/settings", icon: Settings, label: "设置" },
 ];
 
 const appVersion = packageJson.version;
+
+/** Web 管理面板：清除会话并回到登录页（桌面端不渲染入口）。 */
+function webLogout() {
+  const token = localStorage.getItem("waliapi_admin_token");
+  void fetch("/admin/api/auth/logout", {
+    method: "POST",
+    headers: {
+      "X-Requested-With": "XMLHttpRequest",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  }).catch(() => {});
+  localStorage.removeItem("waliapi_admin_token");
+  location.assign("/login");
+}
 
 export function Sidebar() {
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
@@ -45,11 +49,11 @@ export function Sidebar() {
       <div className="surface rounded-[22px] p-5">
         <div className="flex items-center gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-white shadow-[0_8px_16px_rgba(47,111,237,0.18)] overflow-hidden">
-            <img src="/logo.png" alt="Gateway" className="h-full w-full object-cover" />
+            <img src="/logo.png" alt="高远" className="h-full w-full object-cover" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[20px] font-bold tracking-[-0.04em] text-slate-900 leading-none">Gateway</div>
+              <div className="text-[20px] font-bold tracking-[-0.04em] text-slate-900 leading-none">高远</div>
               <span className="rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-600">
                 v{appVersion}
               </span>
@@ -118,6 +122,17 @@ export function Sidebar() {
           </div>
         </div>
 
+        {isWebRuntime() && (
+          <button
+            onClick={webLogout}
+            className="flex w-full items-center gap-3 rounded-[18px] border border-slate-200 bg-white/70 px-4 py-3 text-left text-sm text-slate-600 transition-all hover:bg-white hover:text-rose-600 hover:shadow-[0_8px_18px_rgba(15,23,42,0.05)]"
+          >
+            <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white">
+              <LogOut size={17} />
+            </span>
+            <span className="min-w-0 flex-1 font-medium">退出登录</span>
+          </button>
+        )}
       </div>
     </aside>
   );

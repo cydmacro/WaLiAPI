@@ -43,7 +43,7 @@ fn audit_original(
         .get("stream")
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
-    let settings = security::get_security_settings(&shared.app);
+    let settings = security::get_security_settings(&shared.state.settings);
     match security::gate::gate_original(
         protocol,
         endpoint,
@@ -112,7 +112,7 @@ async fn maybe_route_plan(
     sanitized_log_body: &str,
     trace_id: Option<String>,
 ) -> Result<Option<Response>, Response> {
-    let flags = feature_flags::read_feature_flags(&shared.app);
+    let flags = feature_flags::read_feature_flags(&shared.state.settings);
     // Auth accounts are request-scoped route candidates. They force the mixed
     // RoutePlan rollout while the global Channel rollout flag is off; absent a
     // usable account, retain the legacy pure-Channel path unchanged.
@@ -545,7 +545,7 @@ pub async fn handle_chat_completions(
     } else {
         match proxy::handle_request(
             &repo,
-            &shared.app,
+            &shared.state.settings,
             &key_record.id,
             &key_record.name,
             forward_json,
@@ -790,7 +790,7 @@ async fn handle_stream(
         return (StatusCode::SERVICE_UNAVAILABLE, "No channel for model").into_response();
     }
 
-    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.app);
+    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.state.settings);
     let max_attempts = if retry_enabled {
         (retry_times.max(0) as usize + 1).min(selected_channels.len())
     } else {
@@ -1229,10 +1229,11 @@ async fn native_anthropic_request(
     };
     let url = native_anthropic_url(config, path, query);
     let (mapped_body, upstream_model) = mapped_anthropic_body(body, &config.model_mapping);
-    let mut request = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(config.timeout_secs))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    // count_tokens is always non-streaming; native Anthropic Messages streams
+    // through this same function, so use a streaming client (connect-timeout
+    // only) to avoid cutting off long SSE generations.
+    let client = crate::adaptor::streaming_client();
+    let mut request = client
         .post(url)
         .header("x-api-key", &config.api_key)
         .header("content-type", "application/json");
@@ -1267,6 +1268,7 @@ fn native_anthropic_url(
 async fn openai_messages_request(
     config: &crate::adaptor::ChannelConfig,
     body: &serde_json::Value,
+    is_stream: bool,
 ) -> Result<(reqwest::Response, Option<String>), reqwest::Error> {
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     // T09 (design 11.4): sample the array mapping EXACTLY ONCE here, bake the
@@ -1282,10 +1284,12 @@ async fn openai_messages_request(
     if let (Some(um), Some(obj)) = (upstream_model.as_ref(), mapped_body.as_object_mut()) {
         obj.insert("model".into(), serde_json::Value::String(um.clone()));
     }
-    let resp = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(config.timeout_secs))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new())
+    let client = if is_stream {
+        crate::adaptor::streaming_client()
+    } else {
+        crate::adaptor::blocking_client(config.timeout_secs)
+    };
+    let resp = client
         .post(url)
         .bearer_auth(&config.api_key)
         .header("content-type", "application/json")
@@ -1828,7 +1832,7 @@ pub async fn handle_messages(
             format!("No channel for model: {model}"),
         );
     }
-    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.app);
+    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.state.settings);
     let max_attempts = if retry_enabled {
         (retry_times.max(0) as usize + 1).min(selected.len())
     } else {
@@ -1922,7 +1926,7 @@ pub async fn handle_messages(
             break;
         }
         upstream_attempts += 1;
-        match openai_messages_request(&config, &openai_body).await {
+        match openai_messages_request(&config, &openai_body, stream).await {
             Ok((response, upstream_model)) if response.status().is_success() && stream => {
                 return openai_sse_response(
                     response,
@@ -2254,7 +2258,7 @@ pub async fn handle_messages_count_tokens(
         .into_iter()
         .filter(crate::endpoint_executor::driver::supports_count_tokens)
         .collect();
-    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.app);
+    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.state.settings);
     let max_attempts = if retry_enabled {
         (retry_times.max(0) as usize + 1).min(native_channels.len())
     } else {
@@ -2447,7 +2451,7 @@ pub async fn handle_responses(
     } else {
         match proxy::handle_request(
             &repo,
-            &shared.app,
+            &shared.state.settings,
             &key_record.id,
             &key_record.name,
             openai_body,
@@ -2620,7 +2624,7 @@ async fn handle_responses_stream(
         return (StatusCode::SERVICE_UNAVAILABLE, "No channel for model").into_response();
     }
 
-    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.app);
+    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.state.settings);
     let max_attempts = if retry_enabled {
         (retry_times.max(0) as usize + 1).min(selected_channels.len())
     } else {
@@ -3074,7 +3078,7 @@ pub async fn handle_embeddings(
         return (StatusCode::SERVICE_UNAVAILABLE, "No channel for model").into_response();
     }
 
-    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.app);
+    let (retry_enabled, retry_times) = proxy::get_retry_settings(&shared.state.settings);
     let max_attempts = if retry_enabled {
         (retry_times.max(0) as usize + 1).min(selected_channels.len())
     } else {
@@ -3083,15 +3087,12 @@ pub async fn handle_embeddings(
 
     let mut last_error = None;
     let start = std::time::Instant::now();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(
-            selected_channels
-                .first()
-                .map(|ch| ch.timeout_secs.max(1) as u64)
-                .unwrap_or(60),
-        ))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    let client = crate::adaptor::blocking_client(
+        selected_channels
+            .first()
+            .map(|ch| ch.timeout_secs.max(1) as u64)
+            .unwrap_or(60),
+    );
 
     for (attempt, channel) in selected_channels.into_iter().take(max_attempts).enumerate() {
         let config = Dispatcher::channel_to_config(&channel);
@@ -3365,6 +3366,46 @@ fn collect_config_models(channels: &[crate::db::models::Channel]) -> Vec<ConfigM
     out
 }
 
+/// Aggregate models from auth accounts: each account's synced model snapshot
+/// (only entries with `status == "available"` and `!unavailable`) and the
+/// source keys of its `model_mapping` (mapping values are upstream names and
+/// are NOT exposed).  `owned_by` is the account provider.  Dedup is shared with
+/// the channel aggregator via `seen` so a model advertised by both a channel
+/// and an account is listed once (channel wins, preserving `owned_by`).
+fn collect_auth_account_models(
+    accounts: &[crate::db::models::AuthAccount],
+    seen: &mut std::collections::HashSet<String>,
+) -> Vec<ConfigModel> {
+    let mut out: Vec<ConfigModel> = Vec::new();
+    for account in accounts {
+        if let Ok(states) = account.model_states() {
+            for state in &states.models {
+                if state.status == "available" && !state.unavailable
+                    && seen.insert(state.id.clone())
+                {
+                    out.push(ConfigModel {
+                        id: state.id.clone(),
+                        owned_by: account.provider.clone(),
+                    });
+                }
+            }
+        }
+        if let Ok(mapping) = account.model_mapping() {
+            if let Some(obj) = mapping.as_object() {
+                for key in obj.keys() {
+                    if seen.insert(key.clone()) {
+                        out.push(ConfigModel {
+                            id: key.clone(),
+                            owned_by: account.provider.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
 /// OpenAI `/v1/models` response body: `{"object":"list","data":[...]}`.
 fn openai_models_response(models: &[ConfigModel]) -> serde_json::Value {
     let data: Vec<serde_json::Value> = models
@@ -3471,7 +3512,24 @@ async fn list_models_impl(pool: SqlitePool, headers: &HeaderMap) -> Response {
             )
         }
     };
-    let models = collect_config_models(&channels);
+    let accounts = match repo.list_active_auth_accounts().await {
+        Ok(accounts) => accounts,
+        Err(_) => {
+            return models_error(
+                anthropic,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "api_error",
+                "Failed to load auth accounts",
+            )
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut models = collect_config_models(&channels);
+    // Track channel-advertised IDs so auth-account duplicates are skipped.
+    for m in &models {
+        seen.insert(m.id.clone());
+    }
+    models.extend(collect_auth_account_models(&accounts, &mut seen));
     let body = if anthropic {
         anthropic_models_response(&models)
     } else {
@@ -3913,6 +3971,7 @@ mod list_models_tests {
             test_run_id: None,
             draft_fingerprint: None,
             force_save: None,
+            extra_keys: None,
         })
         .await
         .unwrap();
@@ -4039,5 +4098,228 @@ mod list_models_tests {
         let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(json["error"]["type"], "rate_limit_error");
         assert_eq!(json["error"]["code"], "429");
+    }
+
+    /// Insert an auth account directly via SQL (mirrors migration 019/021
+    /// schema) so `list_models_impl` can surface its models.
+    async fn seed_auth_account(
+        pool: &SqlitePool,
+        id: &str,
+        provider: &str,
+        model_states: serde_json::Value,
+        mapping: serde_json::Value,
+    ) {
+        let now = "2026-01-01T00:00:00.000Z";
+        sqlx::query(
+            "INSERT INTO auth_accounts
+             (id, provider, label, account_id, status, disabled, priority, weight,
+              quota_json, model_states_json, model_mapping_json, attributes_json,
+              payload_json, last_refreshed_at, last_models_sync_at,
+              next_refresh_after, next_retry_after, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'active', 0, 1, 1, NULL, ?, ?, '{}',
+                     '{}', NULL, NULL, NULL, NULL, ?, ?)",
+        )
+        .bind(id)
+        .bind(provider)
+        .bind(format!("label-{id}"))
+        .bind(format!("remote-{id}"))
+        .bind(model_states.to_string())
+        .bind(mapping.to_string())
+        .bind(now)
+        .bind(now)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn auth_account_available_models_are_listed() {
+        let (pool, api_key) = seed_test_db().await;
+        seed_auth_account(
+            &pool,
+            "acc-1",
+            "codex",
+            serde_json::json!({
+                "version": 1,
+                "models": [
+                    {"id": "gpt-5-codex", "status": "available", "unavailable": false,
+                     "next_retry_after": null, "last_error": null},
+                    {"id": "o4-mini", "status": "available", "unavailable": false,
+                     "next_retry_after": null, "last_error": null}
+                ]
+            }),
+            serde_json::json!({}),
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", api_key.key).parse().unwrap(),
+        );
+        let resp = list_models_impl(pool, &headers).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ids: Vec<&str> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        // Channel models (gpt-4o, gpt-4o-mini, alias-1, alias-2) + auth-account
+        // models (gpt-5-codex, o4-mini).
+        assert!(ids.contains(&"gpt-5-codex"));
+        assert!(ids.contains(&"o4-mini"));
+        assert!(ids.contains(&"gpt-4o"));
+        // Auth-account model keeps channel models intact.
+        assert!(ids.contains(&"alias-1"));
+        assert_eq!(ids.len(), 6);
+        // owned_by reflects the auth-account provider.
+        let codex = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "gpt-5-codex")
+            .unwrap();
+        assert_eq!(codex["owned_by"], "codex");
+    }
+
+    #[tokio::test]
+    async fn auth_account_unavailable_models_are_skipped() {
+        let (pool, api_key) = seed_test_db().await;
+        seed_auth_account(
+            &pool,
+            "acc-2",
+            "codex",
+            serde_json::json!({
+                "version": 1,
+                "models": [
+                    {"id": "good", "status": "available", "unavailable": false,
+                     "next_retry_after": null, "last_error": null},
+                    {"id": "bad-status", "status": "disabled", "unavailable": false,
+                     "next_retry_after": null, "last_error": null},
+                    {"id": "bad-unavail", "status": "available", "unavailable": true,
+                     "next_retry_after": null, "last_error": null}
+                ]
+            }),
+            serde_json::json!({}),
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", api_key.key).parse().unwrap(),
+        );
+        let resp = list_models_impl(pool, &headers).await;
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ids: Vec<&str> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"good"));
+        assert!(!ids.contains(&"bad-status"));
+        assert!(!ids.contains(&"bad-unavail"));
+    }
+
+    #[tokio::test]
+    async fn auth_account_mapping_keys_are_listed_and_deduped() {
+        let (pool, api_key) = seed_test_db().await;
+        seed_auth_account(
+            &pool,
+            "acc-3",
+            "kimi",
+            serde_json::json!({
+                "version": 1,
+                "models": [
+                    {"id": "kimi-k2", "status": "available", "unavailable": false,
+                     "next_retry_after": null, "last_error": null}
+                ]
+            }),
+            // "gpt-4o" duplicates a channel model → skipped; "kimi-alias" is new.
+            serde_json::json!({"gpt-4o": "kimi-k2", "kimi-alias": "kimi-k2"}),
+        )
+        .await;
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", api_key.key).parse().unwrap(),
+        );
+        let resp = list_models_impl(pool, &headers).await;
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ids: Vec<&str> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.contains(&"kimi-k2"));
+        assert!(ids.contains(&"kimi-alias"));
+        // No duplicate gpt-4o.
+        assert_eq!(ids.iter().filter(|&&m| m == "gpt-4o").count(), 1);
+        // owned_by of the deduped gpt-4o stays with the channel (openai).
+        let gpt4o = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["id"] == "gpt-4o")
+            .unwrap();
+        assert_eq!(gpt4o["owned_by"], "openai");
+    }
+
+    #[tokio::test]
+    async fn disabled_auth_account_models_are_not_listed() {
+        let (pool, api_key) = seed_test_db().await;
+        // Insert a disabled account directly.
+        let now = "2026-01-01T00:00:00.000Z";
+        sqlx::query(
+            "INSERT INTO auth_accounts
+             (id, provider, label, account_id, status, disabled, priority, weight,
+              quota_json, model_states_json, model_mapping_json, attributes_json,
+              payload_json, last_refreshed_at, last_models_sync_at,
+              next_refresh_after, next_retry_after, created_at, updated_at)
+             VALUES ('acc-off', 'codex', 'off', 'remote-off', 'active', 1, 1, 1,
+                     NULL, ?, '{}', '{}', '{}', NULL, NULL, NULL, NULL, ?, ?)",
+        )
+        .bind(
+            serde_json::json!({
+                "version": 1,
+                "models": [{"id": "should-not-show", "status": "available",
+                            "unavailable": false, "next_retry_after": null,
+                            "last_error": null}]
+            })
+            .to_string(),
+        )
+        .bind(now)
+        .bind(now)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {}", api_key.key).parse().unwrap(),
+        );
+        let resp = list_models_impl(pool, &headers).await;
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ids: Vec<&str> = json["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect();
+        assert!(!ids.contains(&"should-not-show"));
     }
 }

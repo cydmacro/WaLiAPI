@@ -3,6 +3,7 @@
   "productName": "高远",
   "version": "1.0.0",
   "identifier": "waliapi.xiaofuge.cn",
+  "mainBinaryName": "waliapi",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
