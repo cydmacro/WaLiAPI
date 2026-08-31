@@ -230,6 +230,60 @@ data: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output
 }
 
 #[test]
+fn stream_tool_call_deltas_send_identity_only_once() {
+    // OpenAI 流式约定：只有首个 tool_call delta 携带 id/type/function.name，
+    // 后续 delta 仅带 index + arguments。
+    //
+    // 每条都重复 id/name 虽然可解析，但会让「带 id 即新工具调用」这类客户端
+    // 每收到一条就重置参数，最终只留最后一个分片——WaLiCode 实测就是这样，
+    // 16 次工具调用全部只收到参数末尾的 "]}"。
+    let context = ConversionContext::new("chatcmpl_1", "m", true);
+    let mut decoder = ResponsesStreamDecoder {
+        state: ResponsesChatState::new(&context),
+    };
+    let output = decoder
+        .feed(
+            br#"data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"weather"}}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"{\"city\":"}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"\"Shanghai\""}
+
+data: {"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_1","delta":"}"}
+
+"#,
+        )
+        .unwrap()
+        .concat();
+
+    // 身份字段只出现一次
+    assert_eq!(
+        output.matches(r#""id":"call_1""#).count(),
+        1,
+        "id 应只在首个 delta 出现，实际输出:\n{output}"
+    );
+    assert_eq!(
+        output.matches(r#""name":"weather""#).count(),
+        1,
+        "function.name 应只在首个 delta 出现"
+    );
+    // 但三个参数分片都要发出，拼起来是完整 JSON
+    let mut args = String::new();
+    for line in output.lines() {
+        let Some(rest) = line.strip_prefix("data: ") else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(rest) else { continue };
+        if let Some(tcs) = v.pointer("/choices/0/delta/tool_calls").and_then(|t| t.as_array()) {
+            for tc in tcs {
+                if let Some(a) = tc.pointer("/function/arguments").and_then(|a| a.as_str()) {
+                    args.push_str(a);
+                }
+            }
+        }
+    }
+    assert_eq!(args, r#"{"city":"Shanghai"}"#, "参数分片必须完整且有序");
+}
+
+#[test]
 fn stream_rejects_invalid_done_function_call_arguments() {
     let context = ConversionContext::new("chatcmpl_1", "m", true);
     let mut decoder = ResponsesStreamDecoder {

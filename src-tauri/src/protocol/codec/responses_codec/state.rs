@@ -26,6 +26,9 @@ struct ToolCallState {
     arguments: String,
     final_arguments: Option<String>,
     completed: bool,
+    /// 是否已向下游发出过该工具调用的首个参数片段。
+    /// 用于遵循 OpenAI 流式约定：仅首个 delta 携带 id/type/function.name。
+    delta_started: bool,
 }
 
 impl ResponsesChatState {
@@ -211,12 +214,23 @@ impl ResponsesChatState {
                 let index = self.tool_index(&event).unwrap_or(0);
                 self.merge_tool_event_fields(index, &event);
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                    let (call_id, name) = {
+                    let (call_id, name, is_first) = {
                         let entry = self.tool_calls.entry(index).or_default();
+                        // 该 index 尚未发出过任何参数片段 => 这是它的首个 delta
+                        let is_first = !entry.delta_started;
+                        entry.delta_started = true;
                         entry.arguments.push_str(delta);
-                        (entry.call_id.clone(), entry.name.clone())
+                        (entry.call_id.clone(), entry.name.clone(), is_first)
                     };
-                    output.push(self.chunk(serde_json::json!({"tool_calls":[{"index":index,"id":call_id,"type":"function","function":{"name":name,"arguments":delta}}]}), None));
+                    // OpenAI 流式约定：只有首个 delta 带 id/type/function.name，
+                    // 后续 delta 仅带 index + arguments。每条都重复 id/name 会让
+                    // 「带 id 即新工具调用」这类客户端每次重置参数，最终只留最后一片。
+                    let tool_call = if is_first {
+                        serde_json::json!({"index":index,"id":call_id,"type":"function","function":{"name":name,"arguments":delta}})
+                    } else {
+                        serde_json::json!({"index":index,"function":{"arguments":delta}})
+                    };
+                    output.push(self.chunk(serde_json::json!({"tool_calls":[tool_call]}), None));
                 }
             }
             Some("response.function_call_arguments.done") => {
