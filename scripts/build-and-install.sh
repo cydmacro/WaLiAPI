@@ -10,8 +10,8 @@
 #   作者的 minisign 私钥，本地没有会直接构建失败。
 # - Tauri 的 DMG 打包会消耗掉 bundle/macos/*.app（打完那个目录是空的），
 #   所以安装只能从 DMG 里取，不能直接拷 macos/ 下的 .app。
-# - 应用 identifier 为 waliapi.xiaofuge.cn，数据固定在
-#   ~/Library/Application Support/waliapi.xiaofuge.cn/，重装不影响已有数据。
+# - 应用 identifier 为 gaoyuan.cydmacro.cn，数据固定在
+#   ~/Library/Application Support/gaoyuan.cydmacro.cn/，重装不影响已有数据。
 #
 set -euo pipefail
 

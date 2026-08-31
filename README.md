@@ -20,6 +20,7 @@
 >
 > | 项 | 本仓 | 上游 |
 > |---|---|---|
+> | 数据目录 identifier | `gaoyuan.cydmacro.cn` | `waliapi.xiaofuge.cn` |
 > | 界面品牌 / 应用名 | 高远 | WaLiAPI |
 > | 版本号 | 1.0.0 | 0.2.5 |
 > | 新生成密钥前缀 | `sk-gateway-` | `sk-waliapi-` |

@@ -18,7 +18,7 @@ pub mod utils;
 pub mod web_server;
 
 /// 应用标识符（与 tauri.conf.json 一致），用于 headless 数据目录解析。
-pub const APP_IDENTIFIER: &str = "waliapi.xiaofuge.cn";
+pub const APP_IDENTIFIER: &str = "gaoyuan.cydmacro.cn";
 
 use std::sync::Arc;
 #[cfg(feature = "desktop-ui")]
