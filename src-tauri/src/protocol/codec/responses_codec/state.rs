@@ -14,8 +14,6 @@ pub(super) struct ResponsesChatState {
     role_emitted: bool,
     tool_calls: BTreeMap<u64, ToolCallState>,
     reasoning: String,
-    /// 排查模式（GATEWAY_BUFFER_TEXT=1）下攒下的正文，在 output_item.done 时整段发出。
-    buffered_text: String,
     pub(super) usage: Usage,
     terminal: bool,
 }
@@ -28,21 +26,6 @@ struct ToolCallState {
     arguments: String,
     final_arguments: Option<String>,
     completed: bool,
-}
-
-/// 是否把正文攒齐后一次性下发（默认关闭，保留逐字流式）。
-///
-/// 背景：部分客户端（实测 WaLiCode）处理流式增量时会丢掉第一个 chunk，
-/// 表现为 `<think>` 变成 `ink>`、`>`、`. 分析` 等——丢失长度取决于上游
-/// 把首片切在哪里。工具参数已通过「不分片」绕开该缺陷，正文默认仍保持
-/// 流式（否则失去打字机效果）。
-///
-/// 置 `GATEWAY_BUFFER_TEXT=1` 可让正文也改为一次性下发，用于验证该客户端
-/// 缺陷是否确为「丢首片」。这是排查开关，不建议长期开启。
-fn buffer_text_enabled() -> bool {
-    std::env::var("GATEWAY_BUFFER_TEXT")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
 }
 
 impl ResponsesChatState {
@@ -220,12 +203,7 @@ impl ResponsesChatState {
             Some("response.output_text.delta") => {
                 self.role(&mut output);
                 if let Some(delta) = event.get("delta").and_then(Value::as_str) {
-                    if buffer_text_enabled() {
-                        // 排查模式：攒到 output_item.done 再整段发出
-                        self.buffered_text.push_str(delta);
-                    } else {
-                        output.push(self.chunk(serde_json::json!({"content":delta}), None));
-                    }
+                    output.push(self.chunk(serde_json::json!({"content":delta}), None));
                 }
             }
             Some("response.function_call_arguments.delta") => {
@@ -270,14 +248,6 @@ impl ResponsesChatState {
             Some("response.output_item.done") => {
                 self.role(&mut output);
                 let item = event.get("item").unwrap_or(&Value::Null);
-                // 排查模式：一条 message 输出完毕，把攒下的正文整段发出
-                if buffer_text_enabled()
-                    && item.get("type").and_then(Value::as_str) == Some("message")
-                    && !self.buffered_text.is_empty()
-                {
-                    let text = std::mem::take(&mut self.buffered_text);
-                    output.push(self.chunk(serde_json::json!({"content":text}), None));
-                }
                 if item.get("type").and_then(Value::as_str) == Some("function_call") {
                     let index = self
                         .tool_index(&event)
