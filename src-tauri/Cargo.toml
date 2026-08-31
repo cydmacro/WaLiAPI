@@ -4,7 +4,7 @@ version = "1.0.0"
 description = "Gateway - Local LLM API Gateway"
 authors = ["xiaofuge"]
 edition = "2021"
-default-run = "waliapi"
+default-run = "gaoyuan"
 
 [lib]
 name = "waliapi_lib"
