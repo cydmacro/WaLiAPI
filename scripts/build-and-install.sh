@@ -40,19 +40,27 @@ if [[ $DO_INSTALL -eq 0 ]]; then
   exit 0
 fi
 
-# 应用在跑就先退出，否则覆盖会失败
-if pgrep -f "/Applications/WaLiAPI.app/Contents/MacOS/waliapi" >/dev/null 2>&1; then
+echo "==> 挂载 DMG"
+MNT="$(hdiutil attach "$DMG" -nobrowse -readonly | grep -o '/Volumes/.*' | head -1)"
+trap 'hdiutil detach "$MNT" -quiet 2>/dev/null || true' EXIT
+
+# .app 名称来自 tauri.conf.json 的 productName，不写死，从 DMG 里取
+APP_SRC="$(ls -d "$MNT"/*.app 2>/dev/null | head -1)"
+[[ -n "$APP_SRC" ]] || { echo "DMG 里没找到 .app"; exit 1; }
+APP_NAME="$(basename "$APP_SRC")"
+
+# 应用在跑就先退出，否则覆盖会失败（按 .app 路径匹配，与二进制名无关）
+if pgrep -f "/Applications/$APP_NAME/Contents/MacOS/" >/dev/null 2>&1; then
   echo "==> 退出正在运行的旧实例"
-  pkill -f "/Applications/WaLiAPI.app/Contents/MacOS/waliapi" || true
+  pkill -f "/Applications/$APP_NAME/Contents/MacOS/" || true
   sleep 2
 fi
 
-echo "==> 挂载 DMG 并安装"
-MNT="$(hdiutil attach "$DMG" -nobrowse -readonly | grep -o '/Volumes/.*' | head -1)"
-trap 'hdiutil detach "$MNT" -quiet 2>/dev/null || true' EXIT
-rm -rf /Applications/WaLiAPI.app
-ditto "$MNT/WaLiAPI.app" /Applications/WaLiAPI.app
+echo "==> 安装到 /Applications"
 
-VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/WaLiAPI.app/Contents/Info.plist)"
-echo "==> 已安装 /Applications/WaLiAPI.app（版本 $VER）"
-echo "    启动：open -a WaLiAPI    网关：http://127.0.0.1:8777"
+rm -rf "/Applications/$APP_NAME"
+ditto "$APP_SRC" "/Applications/$APP_NAME"
+
+VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "/Applications/$APP_NAME/Contents/Info.plist")"
+echo "==> 已安装 /Applications/$APP_NAME（版本 $VER）"
+echo "    启动：open -a \"${APP_NAME%.app}\"    网关：http://127.0.0.1:8777"

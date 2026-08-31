@@ -22,7 +22,6 @@ import {
   Layers,
   Terminal,
   Network,
-  Puzzle,
 } from "lucide-react";
 
 export function DashboardPage() {
@@ -74,7 +73,6 @@ export function DashboardPage() {
     { title: "管理密钥", icon: Key, action: () => navigate("/api-keys") },
     { title: "创建 RAG", icon: Database, action: () => navigate("/services/knowledge-base") },
     { title: "Wiki 知识库", icon: Network, action: () => navigate("/services/wiki") },
-    { title: "Skills", icon: Puzzle, action: () => navigate("/services/skills") },
     { title: "接入示例", icon: BookOpen, action: () => navigate("/usage") },
     { title: "审计日志", icon: FileText, action: () => navigate("/logs") },
     { title: "安全设置", icon: ShieldCheck, action: () => navigate("/settings") },
@@ -274,7 +272,7 @@ export function DashboardPage() {
               num: "2",
               required: true,
               title: "创建本地密钥",
-              desc: "进入「API 密钥」页面，点击「新建密钥」生成 `sk-waliapi-*` 格式的本地访问令牌，用于下游客户端调用。",
+              desc: "进入「API 密钥」页面，点击「新建密钥」生成 `sk-gateway-*` 格式的本地访问令牌，用于下游客户端调用。",
               route: "/api-keys",
               routeLabel: "前往 API 密钥",
             },

@@ -151,7 +151,7 @@ const APPS: &[AppDef] = &[
         icon: "code",
         description: "AI Coding Assistant，写入 ai_settings.json 中的 provider 和 apiKey 配置",
         config_format: "JSON (~/Library/Application Support/WaLiCode/ai_settings.json)",
-        download_url: "https://walicode.xiaofuge.cn/",
+        download_url: "",
         #[cfg(target_os = "macos")]
         config_dir_fn: || home_dir().join("Library/Application Support/WaLiCode"),
         #[cfg(target_os = "windows")]

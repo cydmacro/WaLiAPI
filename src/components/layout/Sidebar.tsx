@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   LayoutDashboard,
   BookOpen,
@@ -11,8 +10,6 @@ import {
   Settings2,
   Server,
   ChevronRight,
-  ExternalLink,
-  Link,
   Database,
 } from "lucide-react";
 import { serverApi } from "../../lib/api";
@@ -29,16 +26,9 @@ const navItems = [
   { to: "/settings", icon: Settings, label: "设置" },
 ];
 
-const githubUrl = "https://github.com/cydmacro/gateway";
 const appVersion = packageJson.version;
 
-export function Sidebar({
-  hasUpdate,
-  onCheckUpdate,
-}: {
-  hasUpdate: boolean;
-  onCheckUpdate: () => void;
-}) {
+export function Sidebar() {
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
   const location = useLocation();
 
@@ -60,22 +50,9 @@ export function Sidebar({
           <div className="min-w-0 flex-1">
             <div className="flex items-center justify-between gap-2">
               <div className="text-[20px] font-bold tracking-[-0.04em] text-slate-900 leading-none">Gateway</div>
-              <button
-                onClick={onCheckUpdate}
-                className={`relative rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
-                  hasUpdate
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-600"
-                    : "border-blue-100 bg-blue-50 text-blue-600 hover:bg-blue-100"
-                }`}
-              >
-                {hasUpdate && (
-                  <span className="absolute -right-0.5 -top-0.5 flex h-2.5 w-2.5">
-                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
-                  </span>
-                )}
+              <span className="rounded-full border border-blue-100 bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-600">
                 v{appVersion}
-              </button>
+              </span>
             </div>
             <div className="mt-1.5 text-[11px] font-medium text-slate-500">AI 网关 · 统一模型配置和负载</div>
           </div>
@@ -141,19 +118,6 @@ export function Sidebar({
           </div>
         </div>
 
-        <button
-          onClick={() => openUrl(githubUrl)}
-          className="flex w-full items-center gap-3 rounded-[18px] border border-slate-200 bg-white/70 px-4 py-3 text-left text-sm text-slate-600 transition-all hover:bg-white hover:text-slate-900 hover:shadow-[0_8px_18px_rgba(15,23,42,0.05)]"
-        >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-white">
-            <Link size={17} />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block font-medium">GitHub 开源仓库</span>
-            <span className="block truncate text-xs text-slate-500">github.com/cydmacro/gateway</span>
-          </span>
-          <ExternalLink size={14} className="text-slate-400" />
-        </button>
       </div>
     </aside>
   );
