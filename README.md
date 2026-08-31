@@ -4,12 +4,35 @@
 
 ### 本地 LLM API 网关 · 多协议接入 · 知识库 RAG · MCP 工具服务
 
-[![Version](https://img.shields.io/badge/version-0.2.3-blue.svg)](./src-tauri/tauri.conf.json)
+[![Version](https://img.shields.io/badge/version-1.0.0--fork-blue.svg)](./src-tauri/tauri.conf.json)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](./LICENSE)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey.svg)](#-使用方式)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-orange.svg)](https://tauri.app)
 
 </div>
+
+> ## 📌 关于本仓库
+>
+> 这是 [fuzhengwei/WaLiAPI](https://github.com/fuzhengwei/WaLiAPI) 的**个人学习分支**，不是官方仓库。
+> 下方全部文档、贡献者名单与链接均来自上游，版权与致谢归原作者。
+>
+> **本仓与上游的差异**（详见 [`docs/本地运行与运维手册.md`](docs/本地运行与运维手册.md) 第 7.5 节）：
+>
+> | 项 | 本仓 | 上游 |
+> |---|---|---|
+> | 界面品牌 / 应用名 | 高远 | WaLiAPI |
+> | 版本号 | 1.0.0 | 0.2.5 |
+> | 新生成密钥前缀 | `sk-gateway-` | `sk-waliapi-` |
+> | 自动更新 | 已移除 | 有 |
+> | 侧栏 GitHub 卡片 / Skills 入口 | 已移除 | 有 |
+>
+> 功能性标识（localStorage 的 `waliapi_admin_token`、MCP 服务名、
+> `commands/app_config.rs` 里用于识别已有配置的字符串等）**一律与上游保持一致**，
+> 改动会让已有数据或已接入的下游工具失效。
+>
+> 同步记录见 [`docs/本仓变更记录.md`](docs/本仓变更记录.md)。
+> `CHANGELOG.md` 保持纯上游内容，本仓改动不混入，以减少每次同步的冲突。
+
 
 > **WaLiAPI** 是一款本地运行的 LLM API 网关桌面软件。它将多个上游模型供应商（OpenAI、Claude、DeepSeek、Gemini……）统一为 OpenAI 兼容协议，配合 [WaLiCode](https://walicode.xiaofuge.cn/)、Codex、Claude Code、Gemini CLI、OpenClaw 等 AI 编程工具使用，让你清楚知道 AI 对话到底在说什么。 ⭐️ 推荐 LLM 套餐(Kimi K3)：[https://mp.weixin.qq.com/s/jb2YzxFLNhIhjW5EONLcDA](https://mp.weixin.qq.com/s/jb2YzxFLNhIhjW5EONLcDA)
 
