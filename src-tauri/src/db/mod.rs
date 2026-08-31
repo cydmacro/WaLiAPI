@@ -53,6 +53,61 @@ async fn fix_legacy_migration_checksums(pool: &SqlitePool) {
     }
 }
 
+/// 修复本仓迁移改号造成的版本冲突（一次性、幂等）。
+///
+/// 背景：本仓的「API 密钥前缀 sk-waliapi- → sk-gateway-」迁移最初编号为 024，
+/// 而同步上游 v0.2.5 时发现上游也新增了 024（admin_auth），编号撞车，
+/// 本仓遂改为 025。在改号之前跑过本仓构建的机器上，`_sqlx_migrations`
+/// 里已把 version=24 记成了 "api key prefix rename"。
+///
+/// 此时代码里的 024 是上游的 admin_auth，描述与 checksum 都对不上，
+/// sqlx 校验失败直接 panic——而这发生在 Tauri 的 setup() 内，跨 FFI
+/// 边界会变成 non-unwinding abort，界面上只看到进程崩溃，不给错误信息。
+///
+/// 处理：把这条历史记录改判到它现在的编号 025，让 024 空出来给上游的
+/// admin_auth 正常执行。仅在描述确实是前缀迁移时才动，且 025 尚不存在，
+/// 因此重复执行安全。
+async fn fix_renumbered_prefix_migration(pool: &SqlitePool) {
+    let stale: Option<String> = sqlx::query_scalar(
+        "SELECT description FROM _sqlx_migrations WHERE version = 24",
+    )
+    .fetch_one(pool)
+    .await
+    .ok()
+    .flatten();
+
+    let Some(desc) = stale else { return };
+    if !desc.contains("api key prefix rename") {
+        return; // 已是上游的 admin_auth，或本来就是干净库
+    }
+
+    let already_25: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE version = 25")
+            .fetch_one(pool)
+            .await
+            .ok()
+            .flatten();
+    if already_25.is_some() {
+        // 25 已存在，说明 24 是残留，直接删掉避免主键冲突
+        let _ = sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 24")
+            .execute(pool)
+            .await;
+        log::warn!("已清理改号残留的迁移记录 version=24");
+        return;
+    }
+
+    match sqlx::query("UPDATE _sqlx_migrations SET version = 25 WHERE version = 24")
+        .execute(pool)
+        .await
+    {
+        Ok(res) if res.rows_affected() > 0 => {
+            log::warn!("已将「api key prefix rename」迁移记录从 version 24 改判为 25（本仓改号修复）");
+        }
+        Err(e) => log::error!("修复改号迁移记录失败: {e}"),
+        _ => {}
+    }
+}
+
 /// 迁移集内的最大版本号（当前编译进二进制的迁移文件）。
 fn migration_max_version() -> i64 {
     sqlx::migrate!("./migrations")
@@ -173,6 +228,9 @@ impl Database {
 
         // 修复旧版迁移 checksum（v0.1.1 → v0.1.3 兼容）
         fix_legacy_migration_checksums(&pool).await;
+
+        // 修复本仓迁移改号（024 → 025）造成的版本冲突
+        fix_renumbered_prefix_migration(&pool).await;
 
         // 迁移前自动备份：schema 落后时先做文件级快照，再跑迁移。
         // 失败不阻断启动——迁移本身是增量、可逆的，备份是额外保险。
