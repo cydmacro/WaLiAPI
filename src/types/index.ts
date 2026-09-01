@@ -367,6 +367,25 @@ export interface DashboardStats {
   total_wiki_pages: number;
 }
 
+export interface ModelStats {
+  model: string;
+  request_count: number;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  success_rate: number;
+  avg_latency_ms: number;
+}
+
+export interface TokenTrendPoint {
+  hour: string;
+  model: string;
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  request_count: number;
+}
+
 // Settings types
 export interface Settings {
   server_port: number;
@@ -388,6 +407,11 @@ export interface Settings {
   security_block_on_critical: boolean;
   routing_prefer_auth_accounts: boolean;
   routing_prefer_same_protocol: boolean;
+  // LLM OCR（扫描版 PDF 识别）全局配置
+  ocr_enabled: boolean;
+  ocr_max_pages: number;
+  ocr_concurrency: number;
+  ocr_dpi: number;
 }
 
 // Security rule types

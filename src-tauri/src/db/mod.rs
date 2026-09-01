@@ -53,58 +53,76 @@ async fn fix_legacy_migration_checksums(pool: &SqlitePool) {
     }
 }
 
-/// 修复本仓迁移改号造成的版本冲突（一次性、幂等）。
+/// 修复本仓迁移改号造成的版本冲突（幂等，可重复执行）。
 ///
-/// 背景：本仓的「API 密钥前缀 sk-waliapi- → sk-gateway-」迁移最初编号为 024，
-/// 而同步上游 v0.2.5 时发现上游也新增了 024（admin_auth），编号撞车，
-/// 本仓遂改为 025。在改号之前跑过本仓构建的机器上，`_sqlx_migrations`
-/// 里已把 version=24 记成了 "api key prefix rename"。
+/// 背景：本仓的「API 密钥前缀 sk-waliapi- → sk-gateway-」是上游没有的迁移，
+/// 每次同步上游、上游又新增迁移时，它的编号都会被占用，必须往后让位：
 ///
-/// 此时代码里的 024 是上游的 admin_auth，描述与 checksum 都对不上，
-/// sqlx 校验失败直接 panic——而这发生在 Tauri 的 setup() 内，跨 FFI
-/// 边界会变成 non-unwinding abort，界面上只看到进程崩溃，不给错误信息。
+/// ```text
+/// 初版 024  →  上游 v0.2.5 新增 024_admin_auth  →  本仓改 025
+///          →  上游同版又加 025_kb_ocr          →  本仓改 026
+/// ```
 ///
-/// 处理：把这条历史记录改判到它现在的编号 025，让 024 空出来给上游的
-/// admin_auth 正常执行。仅在描述确实是前缀迁移时才动，且 025 尚不存在，
-/// 因此重复执行安全。
+/// 已经跑过旧编号的机器，`_sqlx_migrations` 里留着旧 version 记录，
+/// 与上游同号迁移的描述和 checksum 都对不上，sqlx 校验失败会 panic；
+/// 而这发生在 Tauri 的 setup() 内，跨 FFI 边界变成 non-unwinding abort，
+/// 界面上只看到进程崩溃、不给任何错误信息。
+///
+/// 处理：**按描述定位**（而不是写死旧版本号），把这条记录改判到当前
+/// 文件实际使用的编号，让旧编号让给上游迁移正常执行。
+///
+/// 按描述定位的好处：以后再让位到 027、028 时，只需要改下面这个常量。
 async fn fix_renumbered_prefix_migration(pool: &SqlitePool) {
-    let stale: Option<String> = sqlx::query_scalar(
-        "SELECT description FROM _sqlx_migrations WHERE version = 24",
-    )
-    .fetch_one(pool)
-    .await
-    .ok()
-    .flatten();
+    /// 本仓前缀迁移当前的版本号，与 migrations/ 下的文件名保持一致。
+    const CURRENT_VERSION: i64 = 26;
+    /// 该迁移的描述（sqlx 由文件名生成：下划线转空格、去掉编号）。
+    const DESCRIPTION: &str = "api key prefix rename";
 
-    let Some(desc) = stale else { return };
-    if !desc.contains("api key prefix rename") {
-        return; // 已是上游的 admin_auth，或本来就是干净库
+    // 找出所有描述匹配、但版本号不是当前值的历史记录
+    let stale: Vec<i64> = sqlx::query_scalar(
+        "SELECT version FROM _sqlx_migrations WHERE description = ? AND version != ?",
+    )
+    .bind(DESCRIPTION)
+    .bind(CURRENT_VERSION)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+
+    if stale.is_empty() {
+        return; // 干净库，或已经是正确编号
     }
 
-    let already_25: Option<i64> =
-        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE version = 25")
+    // 当前编号是否已被本迁移占用（重复执行时会命中）
+    let occupied: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE version = ?")
+            .bind(CURRENT_VERSION)
             .fetch_one(pool)
             .await
             .ok()
             .flatten();
-    if already_25.is_some() {
-        // 25 已存在，说明 24 是残留，直接删掉避免主键冲突
-        let _ = sqlx::query("DELETE FROM _sqlx_migrations WHERE version = 24")
-            .execute(pool)
-            .await;
-        log::warn!("已清理改号残留的迁移记录 version=24");
-        return;
-    }
 
-    match sqlx::query("UPDATE _sqlx_migrations SET version = 25 WHERE version = 24")
-        .execute(pool)
-        .await
-    {
-        Ok(res) if res.rows_affected() > 0 => {
-            log::warn!("已将「api key prefix rename」迁移记录从 version 24 改判为 25（本仓改号修复）");
+    for old in stale {
+        if occupied.is_some() {
+            // 目标编号已存在，旧记录是残留，删掉避免主键冲突
+            let _ = sqlx::query("DELETE FROM _sqlx_migrations WHERE version = ?")
+                .bind(old)
+                .execute(pool)
+                .await;
+            log::warn!("已清理改号残留的迁移记录 version={old}");
+        } else {
+            match sqlx::query("UPDATE _sqlx_migrations SET version = ? WHERE version = ?")
+                .bind(CURRENT_VERSION)
+                .bind(old)
+                .execute(pool)
+                .await
+            {
+                Ok(res) if res.rows_affected() > 0 => log::warn!(
+                    "已将「{DESCRIPTION}」迁移记录从 version {old} 改判为 {CURRENT_VERSION}（本仓改号修复）"
+                ),
+                Err(e) => log::error!("修复改号迁移记录失败: {e}"),
+                _ => {}
+            }
         }
-        Err(e) => log::error!("修复改号迁移记录失败: {e}"),
-        _ => {}
     }
 }
 
