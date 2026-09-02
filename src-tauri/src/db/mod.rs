@@ -74,7 +74,11 @@ async fn fix_legacy_migration_checksums(pool: &SqlitePool) {
 /// 按描述定位的好处：以后再让位到 027、028 时，只需要改下面这个常量。
 async fn fix_renumbered_prefix_migration(pool: &SqlitePool) {
     /// 本仓前缀迁移当前的版本号，与 migrations/ 下的文件名保持一致。
-    const CURRENT_VERSION: i64 = 26;
+    ///
+    /// 用 900 号段是为了根治与上游的编号撞车：本仓自有迁移曾两次被上游新增的
+    /// 迁移抢占编号（024、025），每次都要改号并触发下面这段修复。上游不会用到
+    /// 900 以上，挪过来之后同步就不再需要动这个常量。
+    const CURRENT_VERSION: i64 = 900;
     /// 该迁移的描述（sqlx 由文件名生成：下划线转空格、去掉编号）。
     const DESCRIPTION: &str = "api key prefix rename";
 
