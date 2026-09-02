@@ -40,6 +40,39 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+/// Extract the client-requested reasoning effort from the ORIGINAL downstream
+/// request body, per downstream protocol:
+/// - Chat Completions: top-level `reasoning_effort` string.
+/// - Responses: `reasoning.effort` (fallback: top-level `reasoning_effort`).
+/// - Anthropic Messages: `thinking` config mapped to an effort level.
+/// Returns `None` when the client did not specify any reasoning preference.
+fn extract_reasoning_effort(audited: &AuditedRequest) -> Option<String> {
+    use crate::security::gate::DownstreamProtocol;
+    let body = &audited.envelope.original_json;
+    match audited.envelope.downstream_protocol {
+        DownstreamProtocol::ChatCompletions | DownstreamProtocol::Completions => body
+            .get("reasoning_effort")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        DownstreamProtocol::Responses => body
+            .get("reasoning")
+            .and_then(|r| r.get("effort"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .or_else(|| {
+                body.get("reasoning_effort")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            }),
+        DownstreamProtocol::Messages => {
+            crate::protocol::codec::messages::anthropic_thinking_to_reasoning_effort(body)
+        }
+        _ => None,
+    }
+}
+
+
+
 /// Multi-key load balancing: if the channel has extra API keys in
 /// `channel_api_keys`, randomly select one weighted by `weight`. The
 /// primary `api_key` on the channel row always participates with its
@@ -72,7 +105,6 @@ async fn select_channel_key(channel: &Channel, repo: &Arc<Repository>) -> Channe
     if total <= 0 {
         return channel.clone();
     }
-    let mut rng = rand::rng();
     let mut pick = rand::rng().random_range(0..total);
     let mut chosen = &pool[0].0;
     for (key, w) in &pool {
@@ -82,7 +114,6 @@ async fn select_channel_key(channel: &Channel, repo: &Arc<Repository>) -> Channe
             break;
         }
     }
-    let _ = rng; // suppress unused warning
     let mut ch = channel.clone();
     ch.api_key = chosen.clone();
     ch
@@ -164,15 +195,19 @@ async fn record_channel_mode_outcome(
     }
 }
 
-fn plan_error_response(status: u16, message: impl Into<String>) -> Response {
+fn plan_error_response(
+    status: u16,
+    message: impl Into<String>,
+    failure_class: Option<&'static str>,
+) -> Response {
     let code = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY);
-    (
-        code,
-        axum::Json(json!({
-            "error": { "message": message.into(), "type": "route_plan_error", "code": code.as_u16() }
-        })),
-    )
-        .into_response()
+    let mut error = json!({
+        "message": message.into(), "type": "route_plan_error", "code": code.as_u16()
+    });
+    if let Some(class) = failure_class {
+        error["failure_class"] = json!(class);
+    }
+    (code, axum::Json(json!({ "error": error }))).into_response()
 }
 
 /// Count Tokens is a planning probe rather than a billable/request-history
@@ -366,9 +401,10 @@ async fn write_non_stream_log(
             u.prompt_tokens as i64,
             u.completion_tokens as i64,
             u.total_tokens as i64,
+            u.cached_tokens as i64,
         )
     });
-    let (mut prompt, mut completion, mut total) = usage.unwrap_or((0, 0, 0));
+    let (mut prompt, mut completion, mut total, cached_tokens) = usage.unwrap_or((0, 0, 0, 0));
 
     // Fallback: estimate tokens locally when upstream didn't return usage.
     // Only estimate for successful (2xx) responses — errors have no real content.
@@ -449,6 +485,7 @@ async fn write_non_stream_log(
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,
+        cached_tokens: cached_tokens,
         duration_ms: duration_ms as i64,
         error_message: last_failure.map(|f| f.message.clone()),
         is_stream: 0,
@@ -463,6 +500,7 @@ async fn write_non_stream_log(
         sanitized: i64::from(audited.audit_result.sanitized),
         blocked_reason: audited.audit_result.blocked_reason.clone(),
         trace_id: trace_id.clone(),
+        reasoning_effort: extract_reasoning_effort(&audited),
         // T09 observability fields we have on the facade path.  provider /
         // identity_revision / codec_version come from `PlanExecution`, which
         // the executor captures from the SAME PreparedAttempt + ChannelIdentity
@@ -563,6 +601,7 @@ async fn write_stream_precommit_failure_log_with_meta(
         prompt_tokens: 0,
         completion_tokens: 0,
         total_tokens: 0,
+        cached_tokens: 0,
         duration_ms: 0,
         error_message: Some(message.to_string()),
         is_stream: i64::from(is_stream),
@@ -577,6 +616,7 @@ async fn write_stream_precommit_failure_log_with_meta(
         sanitized: i64::from(audited.audit_result.sanitized),
         blocked_reason: audited.audit_result.blocked_reason.clone(),
         trace_id: trace_id.map(|s| s.to_string()),
+        reasoning_effort: extract_reasoning_effort(&audited),
         // A planning rejection has no candidate context. Once a candidate was
         // selected, retain it so exhausted Auth Accounts are not logged as
         // legacy channels.
@@ -709,6 +749,7 @@ pub(crate) async fn route_stream_plan_with_auth_service(
                         {
                             // I-3: terminal pre-commit outcome must be logged.
                             let status = f.status_code.unwrap_or(400);
+                            let failure_class = f.failure_class;
                             write_stream_precommit_failure_log_with_meta(
                                 repo,
                                 key,
@@ -722,7 +763,11 @@ pub(crate) async fn route_stream_plan_with_auth_service(
                                 last_attempt_meta.as_ref(),
                             )
                             .await;
-                            return plan_error_response(status, f.message);
+                            return plan_error_response(
+                                status,
+                                f.message,
+                                Some(failure_class.as_str()),
+                            );
                         }
                         continue;
                     }
@@ -779,6 +824,7 @@ pub(crate) async fn route_stream_plan_with_auth_service(
                         {
                             // I-3: terminal pre-commit outcome must be logged.
                             let status = f.status_code.unwrap_or(400);
+                            let failure_class = f.failure_class;
                             write_stream_precommit_failure_log_with_meta(
                                 repo,
                                 key,
@@ -792,7 +838,11 @@ pub(crate) async fn route_stream_plan_with_auth_service(
                                 last_attempt_meta.as_ref(),
                             )
                             .await;
-                            return plan_error_response(status, f.message);
+                            return plan_error_response(
+                                status,
+                                f.message,
+                                Some(failure_class.as_str()),
+                            );
                         }
                         continue;
                     }
@@ -997,6 +1047,7 @@ pub(crate) async fn route_stream_plan_with_auth_service(
             }
             FlowStep::Halt { status, message } => {
                 // I-3: streaming pre-commit terminal outcome must be logged.
+                let failure_class = flow.last_failure().map(|f| f.failure_class.as_str());
                 write_stream_precommit_failure_log_with_meta(
                     repo,
                     key,
@@ -1010,7 +1061,7 @@ pub(crate) async fn route_stream_plan_with_auth_service(
                     last_attempt_meta.as_ref(),
                 )
                 .await;
-                return plan_error_response(status, message);
+                return plan_error_response(status, message, failure_class);
             }
         }
     }
@@ -1081,6 +1132,7 @@ impl StreamLogFinalizer {
         usage_prompt: i64,
         usage_completion: i64,
         usage_total: i64,
+        usage_cached: i64,
         response_choices: Option<String>,
     ) {
         let duration_ms = self.started.elapsed().as_millis() as i64;
@@ -1106,6 +1158,7 @@ impl StreamLogFinalizer {
             prompt_tokens: usage_prompt,
             completion_tokens: usage_completion,
             total_tokens: usage_total,
+            cached_tokens: usage_cached,
             duration_ms,
             error_message: error_message.map(|s| s.to_string()),
             is_stream: 1,
@@ -1120,6 +1173,7 @@ impl StreamLogFinalizer {
             sanitized: i64::from(self.audited.audit_result.sanitized),
             blocked_reason: self.audited.audit_result.blocked_reason.clone(),
             trace_id: self.trace_id.clone(),
+            reasoning_effort: extract_reasoning_effort(&self.audited),
             // T09 observability fields (single source: PreparedAttempt + identity).
             downstream_protocol: Some(
                 self.audited
@@ -1180,7 +1234,7 @@ impl Drop for StreamLogFinalizer {
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             let f = self.clone();
             tokio::spawn(async move {
-                f.write(true, false, Some("client_cancelled"), 0, 0, 0, None)
+                f.write(true, false, Some("client_cancelled"), 0, 0, 0, 0, None)
                     .await;
             });
         }
@@ -1314,7 +1368,7 @@ fn stream_response_body(
             yield Ok::<_, std::io::Error>(bytes::Bytes::from(ev));
         }
 
-        let (mut usage_prompt, mut usage_completion, mut usage_total) = pump.usage();
+        let (mut usage_prompt, mut usage_completion, mut usage_total, usage_cached) = pump.usage();
 
         // Fallback: estimate tokens locally when upstream didn't return usage.
         // Only estimate for successful streams (no error).
@@ -1339,7 +1393,7 @@ fn stream_response_body(
             None
         };
         finalizer
-            .write(false, had_error, error_message.as_deref(), usage_prompt, usage_completion, usage_total, response_choices)
+            .write(false, had_error, error_message.as_deref(), usage_prompt, usage_completion, usage_total, usage_cached, response_choices)
             .await;
     }
 }

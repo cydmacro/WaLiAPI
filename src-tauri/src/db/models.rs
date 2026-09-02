@@ -371,6 +371,7 @@ pub struct RequestLog {
     pub sanitized: i64,
     pub blocked_reason: Option<String>,
     pub trace_id: Option<String>,
+    pub reasoning_effort: Option<String>,
     // --- T09 observability (migration 016; all nullable) ---
     pub downstream_protocol: Option<String>,
     pub downstream_endpoint: Option<String>,
@@ -386,6 +387,8 @@ pub struct RequestLog {
     /// `channel` for legacy API channels and `auth_account` for provider
     /// accounts. The database default makes upgraded historical rows channel.
     pub upstream_type: String,
+    /// Prompt tokens served from upstream cache (migration 026).
+    pub cached_tokens: i64,
 }
 
 impl Default for RequestLog {
@@ -418,6 +421,7 @@ impl Default for RequestLog {
             sanitized: 0,
             blocked_reason: None,
             trace_id: None,
+            reasoning_effort: None,
             downstream_protocol: None,
             downstream_endpoint: None,
             route_group: None,
@@ -430,6 +434,7 @@ impl Default for RequestLog {
             client_cancelled: None,
             stream_committed: None,
             upstream_type: "channel".into(),
+            cached_tokens: 0,
         }
     }
 }
@@ -438,9 +443,15 @@ impl Default for RequestLog {
 pub struct DashboardStats {
     pub today_requests: i64,
     pub today_total_tokens: i64,
+    pub today_cached_tokens: i64,
+    pub today_prompt_tokens: i64,
+    pub total_cached_tokens: i64,
+    pub total_prompt_tokens: i64,
     pub active_channels: i64,
     pub avg_latency_ms: f64,
     pub total_channels: i64,
+    pub active_auth_accounts: i64,
+    pub total_auth_accounts: i64,
     pub total_api_keys: i64,
     pub total_requests: i64,
     pub total_tokens: i64,
@@ -480,6 +491,8 @@ pub struct ApiKeyStats {
     pub total_tokens: i64,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    /// Prompt tokens served from upstream cache (migration 026).
+    pub cached_tokens: i64,
     pub avg_latency_ms: f64,
     pub last_call_at: Option<String>,
 }
@@ -494,6 +507,7 @@ pub struct ModelStats {
     pub request_count: i64,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cached_tokens: i64,
     pub total_tokens: i64,
     pub success_rate: f64,
     pub avg_latency_ms: f64,
@@ -505,6 +519,7 @@ pub struct TokenTrendPoint {
     pub model: String,
     pub input_tokens: i64,
     pub output_tokens: i64,
+    pub cached_tokens: i64,
     pub total_tokens: i64,
     pub request_count: i64,
 }

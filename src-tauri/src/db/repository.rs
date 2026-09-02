@@ -1185,8 +1185,8 @@ impl Repository {
         // The 11 T09 observability columns (migration 016) are bound as Option<> so
         // legacy callers using `..Default::default()` persist NULLs for them.
         sqlx::query(
-            "INSERT INTO request_logs (id, seq, api_key_id, api_key_name, channel_id, channel_name, model, upstream_model, mode, status_code, prompt_tokens, completion_tokens, total_tokens, duration_ms, error_message, is_stream, is_retry, created_at, request_body, response_choices, risk_level, risk_score, risk_summary, security_action, sanitized, blocked_reason, trace_id, downstream_protocol, downstream_endpoint, route_group, upstream_protocol, upstream_endpoint, provider, codec_version, failure_class, identity_revision, client_cancelled, stream_committed, upstream_type)
-             VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM request_logs), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            "INSERT INTO request_logs (id, seq, api_key_id, api_key_name, channel_id, channel_name, model, upstream_model, mode, status_code, prompt_tokens, completion_tokens, total_tokens, cached_tokens, duration_ms, error_message, is_stream, is_retry, created_at, request_body, response_choices, risk_level, risk_score, risk_summary, security_action, sanitized, blocked_reason, trace_id, reasoning_effort, downstream_protocol, downstream_endpoint, route_group, upstream_protocol, upstream_endpoint, provider, codec_version, failure_class, identity_revision, client_cancelled, stream_committed, upstream_type)
+             VALUES (?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM request_logs), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
         )
         .bind(&log.id)
         .bind(&log.api_key_id)
@@ -1200,6 +1200,7 @@ impl Repository {
         .bind(log.prompt_tokens)
         .bind(log.completion_tokens)
         .bind(log.total_tokens)
+        .bind(log.cached_tokens)
         .bind(log.duration_ms)
         .bind(&log.error_message)
         .bind(log.is_stream)
@@ -1214,6 +1215,7 @@ impl Repository {
         .bind(log.sanitized)
         .bind(&log.blocked_reason)
         .bind(&log.trace_id)
+        .bind(&log.reasoning_effort)
         .bind(&log.downstream_protocol)
         .bind(&log.downstream_endpoint)
         .bind(&log.route_group)
@@ -1427,6 +1429,36 @@ impl Repository {
         .await
         .unwrap_or(0);
 
+        let today_cached_tokens: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(cached_tokens), 0) FROM request_logs WHERE created_at LIKE ?",
+        )
+        .bind(&today_prefix)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
+        let today_prompt_tokens: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(prompt_tokens), 0) FROM request_logs WHERE created_at LIKE ?",
+        )
+        .bind(&today_prefix)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
+        let total_cached_tokens: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(cached_tokens), 0) FROM request_logs",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
+        let total_prompt_tokens: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(prompt_tokens), 0) FROM request_logs",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
         let active_channels: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM channels WHERE status = 1")
                 .fetch_one(&self.pool)
@@ -1434,6 +1466,20 @@ impl Repository {
                 .unwrap_or(0);
 
         let total_channels: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM channels")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap_or(0);
+
+        // Auth 账号同样承担上游能力，可用率统计必须纳入：
+        // 可用 = 未禁用且凭证状态有效。
+        let active_auth_accounts: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM auth_accounts WHERE disabled = 0 AND status = 'active'",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
+        let total_auth_accounts: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM auth_accounts")
             .fetch_one(&self.pool)
             .await
             .unwrap_or(0);
@@ -1491,9 +1537,15 @@ impl Repository {
         Ok(DashboardStats {
             today_requests,
             today_total_tokens,
+            today_cached_tokens,
+            today_prompt_tokens,
+            total_cached_tokens,
+            total_prompt_tokens,
             active_channels,
             avg_latency_ms: avg_latency,
             total_channels,
+            active_auth_accounts,
+            total_auth_accounts,
             total_api_keys,
             total_requests,
             total_tokens,
@@ -1515,7 +1567,7 @@ impl Repository {
 
     pub async fn get_api_key_stats(&self) -> Result<Vec<ApiKeyStats>, sqlx::Error> {
         sqlx::query_as::<_, ApiKeyStats>(
-            "SELECT\n                r.api_key_id as api_key_id,\n                COUNT(*) as total_calls,\n                SUM(CASE WHEN r.status_code >= 200 AND r.status_code < 300 THEN 1 ELSE 0 END) as success_calls,\n                SUM(CASE WHEN r.status_code >= 200 AND r.status_code < 300 THEN 0 ELSE 1 END) as failed_calls,\n                COALESCE(SUM(r.total_tokens), 0) as total_tokens,\n                COALESCE(SUM(r.prompt_tokens), 0) as prompt_tokens,\n                COALESCE(SUM(r.completion_tokens), 0) as completion_tokens,\n                COALESCE(AVG(r.duration_ms), 0) as avg_latency_ms,\n                MAX(r.created_at) as last_call_at\n            FROM request_logs r\n            WHERE r.api_key_id IS NOT NULL\n            GROUP BY r.api_key_id"
+            "SELECT\n                r.api_key_id as api_key_id,\n                COUNT(*) as total_calls,\n                SUM(CASE WHEN r.status_code >= 200 AND r.status_code < 300 THEN 1 ELSE 0 END) as success_calls,\n                SUM(CASE WHEN r.status_code >= 200 AND r.status_code < 300 THEN 0 ELSE 1 END) as failed_calls,\n                COALESCE(SUM(r.total_tokens), 0) as total_tokens,\n                COALESCE(SUM(r.prompt_tokens), 0) as prompt_tokens,\n                COALESCE(SUM(r.completion_tokens), 0) as completion_tokens,\n                COALESCE(SUM(r.cached_tokens), 0) as cached_tokens,\n                COALESCE(AVG(r.duration_ms), 0) as avg_latency_ms,\n                MAX(r.created_at) as last_call_at\n            FROM request_logs r\n            WHERE r.api_key_id IS NOT NULL\n            GROUP BY r.api_key_id"
         )
         .fetch_all(&self.pool)
         .await
@@ -1548,6 +1600,7 @@ impl Repository {
                 COUNT(*) as request_count,
                 COALESCE(SUM(prompt_tokens), 0) as input_tokens,
                 COALESCE(SUM(completion_tokens), 0) as output_tokens,
+                COALESCE(SUM(cached_tokens), 0) as cached_tokens,
                 COALESCE(SUM(total_tokens), 0) as total_tokens,
                 ROUND(CAST(SUM(CASE WHEN status_code >= 200 AND status_code < 300 THEN 1.0 ELSE 0.0 END) AS REAL) / COUNT(*), 4) as success_rate,
                 COALESCE(AVG(duration_ms), 0) as avg_latency_ms
@@ -1571,6 +1624,7 @@ impl Repository {
                 model,
                 COALESCE(SUM(prompt_tokens), 0) as input_tokens,
                 COALESCE(SUM(completion_tokens), 0) as output_tokens,
+                COALESCE(SUM(cached_tokens), 0) as cached_tokens,
                 COALESCE(SUM(total_tokens), 0) as total_tokens,
                 COUNT(*) as request_count
             FROM request_logs

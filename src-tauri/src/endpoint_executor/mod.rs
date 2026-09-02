@@ -113,7 +113,7 @@ pub async fn dispatch_auth_account_executor(
         let status = response.status().as_u16();
         if status >= 400 {
             let text = response.text().await.unwrap_or_default();
-            return AttemptResult::Failure(failure_from_upstream(status, &text));
+            return AttemptResult::Failure(failure_from_auth_upstream(status, &text));
         }
         let response_headers = safe_response_headers(response.headers());
         let bytes = response.bytes().await.unwrap_or_default();
@@ -159,7 +159,7 @@ pub async fn dispatch_auth_account_executor(
     let status = response.status().as_u16();
     if status >= 400 {
         let text = response.text().await.unwrap_or_default();
-        return AttemptResult::Failure(failure_from_upstream(status, &text));
+        return AttemptResult::Failure(failure_from_auth_upstream(status, &text));
     }
     let response_headers = safe_response_headers(response.headers());
     let bytes = response.bytes().await.unwrap_or_default();
@@ -224,7 +224,7 @@ pub async fn dispatch_auth_account_stream_executor(
     let status = response.status().as_u16();
     if status >= 400 {
         let text = response.text().await.unwrap_or_default();
-        return StreamAttemptResult::Failure(failure_from_upstream(status, &text));
+        return StreamAttemptResult::Failure(failure_from_auth_upstream(status, &text));
     }
     let content_type = response
         .headers()
@@ -324,12 +324,17 @@ fn header_map(headers: &[(String, String)]) -> reqwest::header::HeaderMap {
     map
 }
 
+/// Map an Auth Account provider error into an [`AttemptFailure`].
+///
+/// Unlike channels, an auth account's credentials belong to the USER (their
+/// OAuth login), so a terminal auth failure keeps the real 401 status instead
+/// of the channel-style 502 mask: the caller needs to know re-login fixes it.
 fn provider_failure(error: crate::auth_provider::ProviderError) -> AttemptFailure {
     let failure_class = error.failure_class();
     AttemptFailure {
         status_code: Some(match failure_class {
             FailureClass::CallerTerminal => 400,
-            FailureClass::ChannelAuthTerminal => 502,
+            FailureClass::ChannelAuthTerminal => 401,
             _ => 502,
         }),
         failure_class,
@@ -516,6 +521,18 @@ pub fn failure_from_upstream(status: u16, body: &str) -> AttemptFailure {
         status_code,
         retry_after: None,
     }
+}
+
+/// Auth Account variant of [`failure_from_upstream`]: the account belongs to
+/// the user (OAuth login), so a terminal 401/403 keeps its real status instead
+/// of the channel mask.  The failure CLASS is unchanged, so failover semantics
+/// (in-group only, never cross-group) are identical to channels.
+pub fn failure_from_auth_upstream(status: u16, body: &str) -> AttemptFailure {
+    let mut failure = failure_from_upstream(status, body);
+    if failure.failure_class == FailureClass::ChannelAuthTerminal {
+        failure.status_code = Some(status);
+    }
+    failure
 }
 
 fn error_message_from_body(body: &str) -> Option<String> {
@@ -935,6 +952,7 @@ fn decode_non_stream(
             prompt_tokens: usage.input_tokens,
             completion_tokens: usage.output_tokens,
             total_tokens: usage.input_tokens + usage.output_tokens,
+            cached_tokens: usage.cache_read_input_tokens,
         }),
     ))
 }
@@ -948,10 +966,15 @@ pub fn extract_usage(protocol: &str, endpoint: &str, body: &Value) -> Option<Tok
             .get("output_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0);
+        let cached = usage
+            .get("cache_read_input_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         return Some(TokenUsage {
             prompt_tokens: input,
             completion_tokens: output,
             total_tokens: input + output,
+            cached_tokens: cached,
         });
     }
     if endpoint == "responses" {
@@ -964,10 +987,23 @@ pub fn extract_usage(protocol: &str, endpoint: &str, body: &Value) -> Option<Tok
             .and_then(Value::as_u64)
             .or_else(|| usage.get("completion_tokens").and_then(Value::as_u64))
             .unwrap_or(0);
+        // OpenAI Responses API returns cached tokens inside input_tokens_details.cached_tokens
+        let cached = usage
+            .get("input_tokens_details")
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .or_else(|| usage.get("cache_read_input_tokens").and_then(Value::as_u64))
+            .or_else(|| {
+                usage
+                    .get("prompt_cache_hit_tokens")
+                    .and_then(Value::as_u64)
+            })
+            .unwrap_or(0);
         return Some(TokenUsage {
             prompt_tokens: input,
             completion_tokens: output,
             total_tokens: input + output,
+            cached_tokens: cached,
         });
     }
     let prompt = usage.get("prompt_tokens").and_then(Value::as_u64)?;
@@ -979,10 +1015,22 @@ pub fn extract_usage(protocol: &str, endpoint: &str, body: &Value) -> Option<Tok
         .get("total_tokens")
         .and_then(Value::as_u64)
         .unwrap_or(prompt + completion);
+    let cached = usage
+        .get("prompt_tokens_details")
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            // DeepSeek-compatible upstreams use their own cache-hit field.
+            usage
+                .get("prompt_cache_hit_tokens")
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
     Some(TokenUsage {
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,
+        cached_tokens: cached,
     })
 }
 
@@ -1157,6 +1205,31 @@ mod tests {
             Some(502),
             "channel auth must map to 502 downstream"
         );
+    }
+
+    #[test]
+    fn auth_upstream_keeps_real_401_status() {
+        // Auth accounts own their OAuth credentials: the caller must see the
+        // real 401 to know re-login fixes it (failover class unchanged).
+        let f = failure_from_auth_upstream(401, r#"{"error":{"message":"invalid token"}}"#);
+        assert_eq!(f.failure_class, FailureClass::ChannelAuthTerminal);
+        assert_eq!(f.status_code, Some(401));
+        let f = failure_from_auth_upstream(403, "forbidden");
+        assert_eq!(f.failure_class, FailureClass::ChannelAuthTerminal);
+        assert_eq!(f.status_code, Some(403));
+        // Non-auth failures behave exactly like the channel variant.
+        let f = failure_from_auth_upstream(500, "boom");
+        assert_eq!(f.failure_class, FailureClass::Retryable);
+        assert_eq!(f.status_code, Some(500));
+    }
+
+    #[test]
+    fn provider_unauthorized_maps_to_401() {
+        let f = provider_failure(crate::auth_provider::ProviderError::Unauthorized);
+        assert_eq!(f.failure_class, FailureClass::ChannelAuthTerminal);
+        assert_eq!(f.status_code, Some(401));
+        let f = provider_failure(crate::auth_provider::ProviderError::Retryable);
+        assert_eq!(f.status_code, Some(502));
     }
 
     #[test]

@@ -194,6 +194,8 @@ pub struct TokenUsage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    /// Prompt tokens served from upstream cache.
+    pub cached_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -493,7 +495,18 @@ impl AttemptFlow {
 
     fn halt(&self) -> FlowStep {
         let (status, message) = match &self.last_failure {
-            Some(f) => (terminal_status(f.failure_class), f.message.clone()),
+            Some(f) => {
+                // ChannelAuthTerminal is normally masked to a canonical 502
+                // (a channel's key problem must never look like the caller's).
+                // Auth accounts own their credentials, so an explicit
+                // status_code (401/403) is honored to let the caller
+                // re-authenticate instead of seeing a misleading 502.
+                let status = match f.failure_class {
+                    FailureClass::ChannelAuthTerminal => f.status_code.unwrap_or(502),
+                    _ => terminal_status(f.failure_class),
+                };
+                (status, f.message.clone())
+            }
             None => (503, "No available upstream candidate".to_string()),
         };
         FlowStep::Halt { status, message }
@@ -1254,6 +1267,36 @@ mod tests {
             flow.last_failure().unwrap().failure_class,
             FailureClass::UpstreamProtocolError
         );
+    }
+
+    #[test]
+    fn auth_channel_auth_terminal_halt_honors_real_401() {
+        // Auth accounts own their OAuth credentials: halt must surface the real
+        // upstream 401 (carried in status_code) so the caller can re-login.
+        // Channel failures carry no explicit status and stay masked at 502.
+        let native = channel("n1", "openai", "https://api.openai.com/v1", &["m"], 1, 1);
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut flow = AttemptFlow::new(chat_plan(vec![native], &mut rng));
+        let _ = flow.next_step();
+        let mut f = failure(FailureClass::ChannelAuthTerminal);
+        f.status_code = Some(401);
+        flow.record_failure(&f);
+        let step = flow.next_step();
+        let FlowStep::Halt { status, .. } = step else {
+            panic!("single exhausted candidate must halt")
+        };
+        assert_eq!(status, 401);
+
+        let native = channel("n1", "openai", "https://api.openai.com/v1", &["m"], 1, 1);
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut flow = AttemptFlow::new(chat_plan(vec![native], &mut rng));
+        let _ = flow.next_step();
+        flow.record_failure(&failure(FailureClass::ChannelAuthTerminal));
+        let step = flow.next_step();
+        let FlowStep::Halt { status, .. } = step else {
+            panic!("single exhausted candidate must halt")
+        };
+        assert_eq!(status, 502, "channels keep the canonical 502 mask");
     }
 
     #[test]

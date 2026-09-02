@@ -5,8 +5,8 @@ import { formatTime, formatDuration, formatNumber } from "../lib/constants";
 import { writeClipboard } from "../lib/runtime";
 import {
   ScrollText, RefreshCw, Trash2, ChevronDown, ChevronRight, AlertCircle,
-  Bot, User, Wrench, Terminal, Eye, FileCode2, Image, ArrowRightLeft, ArrowUp, ArrowDown, Shield, Timer, Coins,
-  Search, X, Calendar, Key, Server, Box, ShieldAlert,
+  Bot, User, Wrench, Terminal, Eye, FileCode2, Image, ArrowRightLeft, ArrowUp, ArrowDown, ArrowDownLeft, ArrowUpRight, Shield, Timer, Coins,
+  Search, X, Calendar, Key, Server, Box, ShieldAlert, Brain,
 } from "lucide-react";
 
 const PAGE_SIZE = 20;
@@ -263,7 +263,7 @@ export function LogsPage() {
           <h1 className="text-[28px] font-bold leading-tight tracking-tight">审计日志</h1>
           <p className="mt-1.5 text-sm text-muted-foreground">查看请求结果、Token 消耗、工具调用与网关路由详情</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             onClick={() => setShowSearch(!showSearch)}
             className={`action-secondary ${hasActiveFilters ? "text-blue-600 bg-blue-50" : ""}`}
@@ -418,7 +418,7 @@ export function LogsPage() {
             <>
               {/* Table header + body share the scroll area */}
               <div className="flex-1 overflow-auto">
-                <table className="w-full table-fixed text-sm">
+                <table className="w-full min-w-max table-auto text-sm">
                   <thead className="sticky top-0 z-10 border-b border-border bg-white/90 backdrop-blur text-muted-foreground">
                     <tr>
                       <th className="w-8 px-2 py-3"></th>
@@ -428,10 +428,11 @@ export function LogsPage() {
                       <th className="w-24 px-2 py-3 text-left font-medium">密钥</th>
                       <th className="w-24 px-2 py-3 text-left font-medium">上游</th>
                       <th className="px-2 py-3 text-left font-medium">模型</th>
+                      <th className="w-20 px-2 py-3 text-left font-medium">推理档位</th>
                       <th className="w-20 px-2 py-3 text-left font-medium">状态</th>
                       <th className="w-28 px-2 py-3 text-right font-medium">安全</th>
-                      <th className="w-24 px-2 py-3 text-right font-medium">Token</th>
-                      <th className="w-16 px-2 py-3 text-right font-medium">耗时</th>
+                      <th className="w-28 px-2 py-3 text-right font-medium">Token</th>
+                      <th className="w-18 px-2 py-3 text-right font-medium">耗时</th>
                       <th className="w-20 px-2 py-3">
                         <button
                           onClick={() => setShowTraceColumn(!showTraceColumn)}
@@ -521,13 +522,13 @@ function LogRow({
           <td className="px-2 py-2.5 text-xs font-mono text-slate-500 whitespace-nowrap overflow-hidden truncate max-w-[180px]" title={log.trace_id || undefined}>{log.trace_id || "-"}</td>
         )}
         <td className="px-2 py-2.5 text-xs overflow-hidden truncate">{log.api_key_name || "-"}</td>
-        <td className="px-2 py-2.5 text-xs overflow-hidden">
+        <td className="px-2 py-2.5 text-xs overflow-hidden max-w-[180px]">
           <div className="flex flex-col gap-1 truncate">
-            <span className="truncate">{log.channel_name || "-"}</span>
+            <span className="truncate" title={log.channel_name || undefined}>{log.channel_name || "-"}</span>
             <UpstreamTypeBadge upstreamType={log.upstream_type} />
           </div>
         </td>
-        <td className="px-2 py-2.5 text-[13px] font-mono overflow-hidden truncate">
+        <td className="px-2 py-2.5 text-[13px] font-mono overflow-hidden truncate max-w-[220px]" title={log.model}>
           <div className="flex flex-col gap-0.5">
             <span className="truncate font-medium text-foreground">{log.model}</span>
             {log.upstream_model && log.upstream_model !== log.model && (
@@ -536,6 +537,13 @@ function LogRow({
               </span>
             )}
           </div>
+        </td>
+        <td className="px-2 py-2.5 text-xs overflow-hidden truncate" title={log.reasoning_effort || undefined}>
+          {log.reasoning_effort ? (
+            <span className="rounded-md bg-violet-500/10 px-1.5 py-0.5 text-[11px] font-medium text-violet-500">{log.reasoning_effort}</span>
+          ) : (
+            <span className="text-muted-foreground/50">-</span>
+          )}
         </td>
         <td className="px-2 py-2.5 text-xs">
           <div className="flex items-center gap-1.5">
@@ -551,12 +559,28 @@ function LogRow({
             <RiskBadge log={log} />
           </div>
         </td>
-        <td className="px-3 py-2.5 text-right text-xs">
-          <span title={`Prompt: ${log.prompt_tokens}, Completion: ${log.completion_tokens}`}>
-            {log.total_tokens > 0 ? formatNumber(log.total_tokens) : <span className="text-muted-foreground/50">0</span>}
-          </span>
+        <td className="px-3 py-2.5 text-right text-xs align-middle">
+          <div className="flex flex-col items-end gap-1" title={`Prompt: ${log.prompt_tokens}, Completion: ${log.completion_tokens}, Cached: ${log.cached_tokens ?? 0}`}>
+            <div className="text-base font-semibold text-foreground tabular-nums tracking-tight leading-none">
+              {log.total_tokens > 0 ? formatNumber(log.total_tokens) : <span className="text-muted-foreground/50">0</span>}
+            </div>
+            <div className="text-[10px] text-muted-foreground/75 whitespace-nowrap">
+              <span className="inline-flex items-center gap-0.5">
+                <ArrowDownLeft size={10} /> {formatNumber(log.prompt_tokens)}
+              </span>
+              <span className="mx-1 text-slate-300">·</span>
+              <span className="inline-flex items-center gap-0.5">
+                <ArrowUpRight size={10} /> {formatNumber(log.completion_tokens)}
+              </span>
+            </div>
+            {log.cached_tokens > 0 && (
+              <div className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 whitespace-nowrap">
+                命中 {formatNumber(log.cached_tokens)} · {log.prompt_tokens > 0 ? Math.round((log.cached_tokens / log.prompt_tokens) * 100) : 0}%
+              </div>
+            )}
+          </div>
         </td>
-        <td className="px-3 py-2.5 text-right text-xs text-muted-foreground">{formatDuration(log.duration_ms)}</td>
+        <td className="px-3 py-2.5 text-right text-xs text-muted-foreground align-middle whitespace-nowrap">{formatDuration(log.duration_ms)}</td>
         <td className="px-3 py-2.5">
           <button
             onClick={onDelete}
@@ -569,8 +593,10 @@ function LogRow({
       </tr>
       {expanded && (
         <tr>
-          <td colSpan={12} className="px-4 py-4 bg-slate-50/80 border-b border-border">
-            <LogDetail log={log} />
+          <td colSpan={13} className="px-4 py-4 bg-slate-50/80 border-b border-border align-top">
+            <div className="min-w-0 max-w-full overflow-hidden">
+              <LogDetail log={log} />
+            </div>
           </td>
         </tr>
       )}
@@ -720,20 +746,31 @@ function LogDetail({ log }: { log: RequestLog }) {
   const [activeTab, setActiveTab] = useState<"request" | "response">("request");
 
   return (
-    <div className="space-y-4">
+    <div className="w-full min-w-0 space-y-4">
       {/* ── Gateway Metadata Cards ── */}
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-7">
         {/* Token detail */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
           <div className="flex items-center gap-1.5 text-xs text-slate-500"><Coins size={13} /> Token 消耗</div>
-          <div className="mt-1.5 text-sm font-semibold text-slate-900">{formatNumber(log.total_tokens)}</div>
-          <div className="mt-0.5 text-[11px] text-slate-400">
-            输入 {log.prompt_tokens} · 输出 {log.completion_tokens}
+          <div className="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums leading-none">{formatNumber(log.total_tokens)}</div>
+          <div className="mt-2 text-[11px] text-slate-500">
+            <span className="inline-flex items-center gap-1">
+              <ArrowDownLeft size={11} /> <span className="font-medium text-slate-700 tabular-nums">{formatNumber(log.prompt_tokens)}</span>
+            </span>
+            <span className="mx-2 text-slate-300">·</span>
+            <span className="inline-flex items-center gap-1">
+              <ArrowUpRight size={11} /> <span className="font-medium text-slate-700 tabular-nums">{formatNumber(log.completion_tokens)}</span>
+            </span>
           </div>
+          {log.cached_tokens > 0 && (
+            <div className="mt-2 inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+              命中 {formatNumber(log.cached_tokens)} · {log.prompt_tokens > 0 ? Math.round((log.cached_tokens / log.prompt_tokens) * 100) : 0}%
+            </div>
+          )}
         </div>
 
         {/* Duration */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
           <div className="flex items-center gap-1.5 text-xs text-slate-500"><Timer size={13} /> 响应耗时</div>
           <div className="mt-1.5 text-sm font-semibold text-slate-900">{formatDuration(log.duration_ms)}</div>
           <div className="mt-0.5 text-[11px] text-slate-400">
@@ -742,14 +779,14 @@ function LogDetail({ log }: { log: RequestLog }) {
         </div>
 
         {/* Cost estimate */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
           <div className="flex items-center gap-1.5 text-xs text-slate-500"><Coins size={13} /> 成本估算</div>
           <div className="mt-1.5 text-sm font-semibold text-slate-900">{costEstimate}</div>
           <div className="mt-0.5 text-[11px] text-slate-400">参考 GPT-4o 定价</div>
         </div>
 
         {/* Request size */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
           <div className="flex items-center gap-1.5 text-xs text-slate-500"><FileCode2 size={13} /> 请求大小</div>
           <div className="mt-1.5 text-sm font-semibold text-slate-900">{sizeLabel}</div>
           <div className="mt-0.5 text-[11px] text-slate-400">
@@ -757,17 +794,32 @@ function LogDetail({ log }: { log: RequestLog }) {
           </div>
         </div>
 
-        {/* Channel routing */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
-          <div className="flex items-center gap-1.5 text-xs text-slate-500"><Shield size={13} /> 上游路由</div>
-          <div className="mt-1.5 flex items-center gap-2 text-sm font-semibold text-slate-900"><span>{log.channel_name || "-"}</span><UpstreamTypeBadge upstreamType={log.upstream_type} /></div>
+        {/* Upstream route — simple card */}
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-1.5 text-xs text-slate-500"><Shield size={13} /> 上游路由</div>
+            <UpstreamTypeBadge upstreamType={log.upstream_type} />
+          </div>
+          <div className="mt-1.5 truncate text-sm font-semibold text-slate-900" title={log.channel_name || "-"}>
+            {log.channel_name || "-"}
+          </div>
           <div className="mt-0.5 text-[11px] text-slate-400">
             {log.is_retry ? "⚠ 重试转发" : "✓ 首选渠道"}
           </div>
         </div>
 
+        {/* Reasoning effort — simple card */}
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
+          <div className="flex items-center gap-1.5 text-xs text-slate-500"><Brain size={13} /> 推理档位</div>
+          <div className="mt-1.5 truncate text-sm font-semibold text-slate-900" title={log.reasoning_effort || "-"}>
+            {log.reasoning_effort || "-"}
+          </div>
+          <div className="mt-0.5 truncate text-[11px] text-slate-400" title={`协议: ${log.upstream_protocol || log.downstream_protocol || "-"}`}>
+            {log.upstream_protocol || log.downstream_protocol || "-"}
+          </div>
+        </div>
         {/* Model mapping */}
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
           <div className="flex items-center gap-1.5 text-xs text-slate-500"><ArrowRightLeft size={13} /> 模型映射</div>
           <div className="mt-1.5 text-sm font-semibold text-slate-900">
             {modelMappingDisplay || modelRequested}
@@ -779,17 +831,27 @@ function LogDetail({ log }: { log: RequestLog }) {
       </div>
 
       {/* ── Trace ID ── */}
-      {log.trace_id && (
-        <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-3">
-          <Search size={14} className="text-slate-400" />
-          <span className="text-xs text-slate-500">Trace ID:</span>
-          <span className="text-xs font-mono text-slate-700 break-all">{log.trace_id}</span>
-        </div>
+      {(log.trace_id || log.downstream_endpoint) && (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-slate-200 bg-white p-3">
+        {log.trace_id && (
+          <>
+            <Search size={14} className="text-slate-400" />
+            <span className="text-xs text-slate-500">Trace ID:</span>
+            <span className="text-xs font-mono text-slate-700 break-all">{log.trace_id}</span>
+          </>
+        )}
+        {log.downstream_endpoint && (
+          <>
+            <span className="text-xs text-slate-500">端点:</span>
+            <span className="text-xs font-mono text-slate-700 break-all">{log.downstream_endpoint}</span>
+          </>
+        )}
+      </div>
       )}
 
       {/* ── Security Summary ── */}
       {(log.risk_score > 0 || log.risk_summary) && (
-        <div className="rounded-xl border border-slate-200 bg-white p-3">
+        <div className="rounded-xl border border-slate-200 bg-white p-3 min-h-[120px] flex flex-col">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               <ShieldAlert size={15} className="text-amber-500" />
@@ -830,7 +892,7 @@ function LogDetail({ log }: { log: RequestLog }) {
         <div className="flex items-center gap-2">
           <Wrench size={14} className="text-amber-500" />
           <span className="text-xs text-slate-500 shrink-0">涉及工具:</span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex min-w-0 flex-wrap gap-1.5">
             {allToolNames.map(name => (
               <span
                 key={name}
@@ -846,10 +908,10 @@ function LogDetail({ log }: { log: RequestLog }) {
 
       {/* ── Conversation composition summary ── */}
       {convStats.msgCount > 0 && (
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <Eye size={14} className="text-blue-500" />
           <span className="text-xs text-slate-500 shrink-0">对话构成:</span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex min-w-0 flex-wrap gap-1.5">
             {Array.from(convStats.roles.entries()).map(([role, count]) => {
               const meta = getRoleMeta(role);
               const Icon = meta.icon;
@@ -873,7 +935,7 @@ function LogDetail({ log }: { log: RequestLog }) {
       )}
 
       {/* ── Request params tags ── */}
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex min-w-0 flex-wrap gap-1.5">
         <span className="inline-flex items-center rounded-md bg-blue-50 border border-blue-200 px-2 py-0.5 text-[11px] font-mono font-medium text-blue-700">
           model: {modelRequested}
         </span>
@@ -906,9 +968,9 @@ function LogDetail({ log }: { log: RequestLog }) {
 
       {/* ── Error ── */}
       {log.error_message && (
-        <div className="flex items-start gap-2 rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-600">
+        <div className="flex min-w-0 items-start gap-2 rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-600">
           <AlertCircle size={14} className="mt-0.5 shrink-0" />
-          <span className="break-all">{log.error_message}</span>
+          <span className="min-w-0 break-words [overflow-wrap:anywhere]">{log.error_message}</span>
         </div>
       )}
 
@@ -980,7 +1042,7 @@ function LogDetail({ log }: { log: RequestLog }) {
 
           {jsonExpanded ? (
             <div className="relative">
-              <pre className="max-h-[420px] w-full overflow-auto rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all text-slate-700">
+              <pre className="max-h-[420px] w-full max-w-full overflow-y-auto overflow-x-hidden rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all [overflow-wrap:anywhere] text-slate-700">
                 {pretty}
               </pre>
               <button
@@ -1087,8 +1149,8 @@ function LogDetail({ log }: { log: RequestLog }) {
                         </div>
 
                         {/* Content section */}
-                        <div className="px-3 py-2">
-                          <div className="text-xs text-slate-700 leading-snug whitespace-pre-wrap break-words">
+                        <div className="px-3 py-2 min-w-0">
+                          <div className="min-w-0 text-xs text-slate-700 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                             {!isExpanded
                               ? preview
                               : fullContent
@@ -1175,7 +1237,7 @@ function LogDetail({ log }: { log: RequestLog }) {
                                         </div>
                                       </div>
                                       <div className="bg-slate-50 rounded border border-slate-200 overflow-hidden">
-                                        <pre className="text-[10px] font-mono text-slate-700 whitespace-pre-wrap break-all p-1.5 max-h-[120px] overflow-auto">
+                                        <pre className="max-w-full overflow-y-auto overflow-x-hidden text-[10px] font-mono text-slate-700 whitespace-pre-wrap break-all p-1.5 max-h-[120px] [overflow-wrap:anywhere]">
                                           {isToolExpanded ? fullJson : formattedArgs}
                                         </pre>
                                       </div>
@@ -1214,7 +1276,7 @@ function LogDetail({ log }: { log: RequestLog }) {
           </div>
           {jsonExpanded ? (
             <div className="relative">
-              <pre className="max-h-[420px] w-full overflow-auto rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all text-slate-700">
+              <pre className="max-h-[420px] w-full max-w-full overflow-y-auto overflow-x-hidden rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all [overflow-wrap:anywhere] text-slate-700">
                 {pretty}
               </pre>
               <button
@@ -1260,7 +1322,7 @@ function LogDetail({ log }: { log: RequestLog }) {
 
           {responseJsonExpanded ? (
             <div className="relative">
-              <pre className="max-h-[420px] w-full overflow-auto rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all text-slate-700">
+              <pre className="max-h-[420px] w-full max-w-full overflow-y-auto overflow-x-hidden rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all [overflow-wrap:anywhere] text-slate-700">
                 {prettyChoices}
               </pre>
               <button
@@ -1390,7 +1452,7 @@ function LogDetail({ log }: { log: RequestLog }) {
                                 )}
                               </div>
                             </div>
-                            <div className="text-xs text-slate-700 leading-snug whitespace-pre-wrap break-words">
+                            <div className="min-w-0 text-xs text-slate-700 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                               {reasoningContent.length > 200 ? (
                                 reasoningExpanded ? (
                                   (() => {
@@ -1466,7 +1528,7 @@ function LogDetail({ log }: { log: RequestLog }) {
                               )}
                             </div>
                           </div>
-                          <div className="text-xs text-slate-700 leading-snug whitespace-pre-wrap break-words">
+                          <div className="min-w-0 text-xs text-slate-700 leading-snug whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                             {content.length > 300 ? (
                               contentExpanded ? (
                                 (() => {
@@ -1550,7 +1612,7 @@ function LogDetail({ log }: { log: RequestLog }) {
                                         </div>
                                       </div>
                                       <div className="bg-slate-50 rounded border border-slate-200 overflow-hidden">
-                                        <pre className="text-[10px] font-mono text-slate-700 whitespace-pre-wrap break-all p-1.5 max-h-[120px] overflow-auto">
+                                        <pre className="max-w-full overflow-y-auto overflow-x-hidden text-[10px] font-mono text-slate-700 whitespace-pre-wrap break-all p-1.5 max-h-[120px] [overflow-wrap:anywhere]">
                                           {isToolExpanded ? fullJson : formattedArgs}
                                         </pre>
                                       </div>
@@ -1588,7 +1650,7 @@ function LogDetail({ log }: { log: RequestLog }) {
           </div>
           {responseJsonExpanded ? (
             <div className="relative">
-              <pre className="max-h-[420px] w-full overflow-auto rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all text-slate-700">
+              <pre className="max-h-[420px] w-full max-w-full overflow-y-auto overflow-x-hidden rounded-xl bg-slate-50 border border-slate-200 p-3 pr-16 text-xs font-mono whitespace-pre-wrap break-all [overflow-wrap:anywhere] text-slate-700">
                 {prettyChoices}
               </pre>
               <button
